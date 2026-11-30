@@ -87,3 +87,66 @@ func (c *ScrollConfig) ClampZoom(scale float32) float32 {
 func (c *ScrollConfig) Equal(other *ScrollConfig) bool {
 	return c.scrollConfig().Equal(other.scrollConfig())
 }
+
+func (a *App) iosTouch() bool {
+	env := a.env
+	return a.target == nil && env != nil && env.OS == driver.OSIOS && !env.Simulated &&
+		(env.Idiom == driver.IdiomPhone || env.Idiom == driver.IdiomTablet)
+}
+
+type keyboardTap struct {
+	field   *View
+	dismiss bool
+}
+
+// scrollKeyboardTap checks every enclosing scroll for iOS touches, as
+// UIKit does. Other mobile presses check only their nearest scroll.
+func (a *App) scrollKeyboardTap(hit *View, ios bool) keyboardTap {
+	if !ios {
+		env := a.env
+		if env == nil || env.Idiom == driver.IdiomTV || (env.OS != driver.OSIOS && env.OS != driver.OSAndroid) {
+			return keyboardTap{}
+		}
+	}
+	var inScroll, handled, dismiss bool
+	for v := hit; v != nil; v = v.Parent {
+		if v.Kind == KindInput {
+			break // Scrolls above a field never dismiss a tap on it.
+		}
+		if v.Kind == KindScroll {
+			inScroll = true
+			mode := v.Scroll.Behavior.KeyboardShouldPersistTaps
+			dismiss = mode != driver.KeyboardTapsAlways && (mode != driver.KeyboardTapsHandled || !handled)
+			if dismiss || !ios {
+				break
+			}
+		}
+		if !handled {
+			if ios {
+				handled = pressable(v) || v.Events.Has(driver.EventLongPress) || v.Events.Has(driver.EventPan)
+			} else {
+				handled = pointerPressable(v)
+			}
+		}
+	}
+	if inScroll {
+		// Headless has no software keyboard; a focused editable input
+		// stands in for it, even when KeyboardHeight was not set.
+		for _, v := range a.views {
+			if v.Focused && v.Kind == KindInput && (!ios || focusable(v)) {
+				return keyboardTap{field: v, dismiss: dismiss}
+			}
+		}
+	}
+	return keyboardTap{}
+}
+
+// dismissForTap blurs the editor without cancelling the press.
+func (a *App) dismissForTap(t keyboardTap) {
+	v := t.field
+	if !t.dismiss || a.views[v.ID] != v || !v.Focused {
+		return
+	}
+	a.setFocus(v, false)
+	a.Settle()
+}

@@ -49,6 +49,8 @@ type finger struct {
 	handleDrag      driver.ScrollHandleDrag // active phone scroll handle drag
 	moved           bool
 	longPressed     bool
+	keyboardTap     keyboardTap
+	tapField        *View // an iOS editor that a tap can focus
 }
 
 // Drag puts a finger on the middle of what selector names, rests it there
@@ -181,7 +183,8 @@ func (a *App) Touch(selector string, at driver.Point) *Finger {
 	a.nextFingerID++
 	f := &finger{start: start, at: start, last: start, reporting: a.listensToTouches(), id: a.nextFingerID, downAt: a.Clock.Now(),
 		t0: a.Clock.Now().Sub(a.start)}
-	for p := a.viewAt(start, func(*View) bool { return true }); p != nil; p = p.Parent {
+	hit := a.viewAt(start, func(*View) bool { return true })
+	for p := hit; p != nil; p = p.Parent {
 		f.chain = append(f.chain, p)
 	}
 	if len(a.fingers) == 0 {
@@ -195,6 +198,10 @@ func (a *App) Touch(selector string, at driver.Point) *Finger {
 			if f.press == nil && (pressable(p) || p.Events.Has(driver.EventLongPress)) && !v.disabled(p) {
 				f.press = p
 			}
+		}
+		if a.iosTouch() {
+			f.keyboardTap = a.scrollKeyboardTap(hit, true)
+			f.tapField = hit.upTo(func(p *View) bool { return p.Kind == KindInput })
 		}
 		// It names the view it went down on, as a platform that knows.
 		if f.reporting {
@@ -225,18 +232,7 @@ func (g *Finger) Hold(d time.Duration) {
 	g.a.elapse(d)
 	f.elapsed += d
 	if f.pressed && !f.cancelled && !f.moved && !f.longPressed {
-		var long *View
-		delay := f.press.Props.DelayLongPress
-		for _, p := range f.chain {
-			if p.Events.Has(driver.EventLongPress) && !p.disabled(nil) {
-				long, delay = p, p.Props.DelayLongPress
-				break
-			}
-		}
-		if delay <= 0 {
-			delay = defaultLongPress
-		}
-		if long != nil && g.a.Clock.Now().Sub(f.downAt) >= delay {
+		if long, delay := f.longPressTarget(); long != nil && g.a.Clock.Now().Sub(f.downAt) >= delay {
 			f.longPressed = true
 			ev := g.a.pressEvent(long, f.start)
 			ev.Kind = driver.EventLongPress
@@ -348,6 +344,26 @@ func (a *App) pressIn(f *finger) {
 	}
 }
 
+func (f *finger) longPressTarget() (*View, time.Duration) {
+	var delay time.Duration
+	if f.press != nil {
+		delay = f.press.Props.DelayLongPress
+	}
+	for _, p := range f.chain {
+		if p.Events.Has(driver.EventLongPress) && !p.disabled(nil) {
+			delay = p.Props.DelayLongPress
+			if delay <= 0 {
+				delay = defaultLongPress
+			}
+			return p, delay
+		}
+	}
+	if delay <= 0 {
+		delay = defaultLongPress
+	}
+	return nil, delay
+}
+
 func (a *App) fingerMoved(f *finger, at driver.Point) {
 	f.last, f.at = f.at, at
 	f.moved = true
@@ -356,11 +372,13 @@ func (a *App) fingerMoved(f *finger, at driver.Point) {
 		a.touchFinger(f, driver.GestureChanged, 0)
 	}
 	distance := driver.Points(math.Hypot(float64(t.X), float64(t.Y)))
-	if f.pressed && !f.cancelled && distance > pressSlop {
+	if !f.cancelled && distance > pressSlop && (f.pressed || f.keyboardTap.dismiss || f.tapField != nil) {
 		f.cancelled = true
-		ev := a.pressEvent(f.press, f.start)
-		ev.Kind = driver.EventPressUp
-		a.send(f.press, ev)
+		if f.pressed {
+			ev := a.pressEvent(f.press, f.start)
+			ev.Kind = driver.EventPressUp
+			a.send(f.press, ev)
+		}
 	}
 	// The touch responder heard the move above: a claim blocks native
 	// drags before one starts.
@@ -534,21 +552,22 @@ func (a *App) fingerLifted(f *finger) {
 		a.scrollEvent(v, driver.EventScrollDragEnd)
 		a.settleHandle(v)
 	}
-	if f.pressed && !f.cancelled {
-		// Held past a long press's delay, it long-presses the view that
-		// hears it, if one does, and presses nothing.
-		delay := f.press.Props.DelayLongPress
-		var long *View
-		for _, p := range f.chain {
-			if p.Events.Has(driver.EventLongPress) && !p.disabled(nil) {
-				long, delay = p, p.Props.DelayLongPress
-				break
+	modelTap := f.mode == dragIdle && (f.keyboardTap.dismiss || f.tapField != nil)
+	if !f.cancelled && (f.pressed || modelTap) {
+		long, delay := f.longPressTarget()
+		held := f.longPressed || a.Clock.Now().Sub(f.downAt) >= delay
+		if modelTap && !held && math.Hypot(float64(f.at.X-f.start.X), float64(f.at.Y-f.start.Y)) <= pressSlop {
+			a.dismissForTap(f.keyboardTap)
+			if v := f.tapField; v != nil && a.views[v.ID] == v {
+				a.focusOnPress(v)
 			}
 		}
-		if delay <= 0 {
-			delay = defaultLongPress
+		if !f.pressed {
+			return
 		}
-		if f.longPressed || a.Clock.Now().Sub(f.downAt) >= delay {
+		// Held past a long press's delay, it long-presses the view that
+		// hears it, if one does, and presses nothing.
+		if held {
 			if !f.longPressed && long != nil {
 				ev := a.pressEvent(long, f.start)
 				ev.Kind = driver.EventLongPress

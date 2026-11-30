@@ -66,6 +66,8 @@ After the app locks the pointer, `app.PointerDelta(dx, dy)` sends relative motio
 
 A press can name a text field directly. Headless and on every target, read `app.Find("id:field").Focused` immediately after the press, including when the pressed view's handler focuses the field.
 
+To test iPhone or iPad form taps headless, pass `nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone})` (or `core.IdiomTablet`). Focus or type into an editable field, then press the form's button and check both its action and the field's `Focused` state. `Press`, `PressAt` and a `Touch` followed by `Lift` then model the scroll view's [keyboard tap behavior](forms.md#focus-and-the-keyboard). Native target tests use the platform's own input instead.
+
 Typing reports where the caret moves, placed as the headless model's approximate text engine lays the text out. `nsgotest.NoCaretMoves()` keeps typing from reporting it, for a test that reports the caret itself through `app.Report`.
 
 `app.SelectTab("id:tabs", 1)` selects the second item of a mounted `mobile.TabBar`. It works headless with an iOS or Android `Environment` and uses the native tab bar on iOS and Android targets. The index starts at zero and must match an existing item. Use this for phone navigation; `Emit` reports model events and runs headless only.

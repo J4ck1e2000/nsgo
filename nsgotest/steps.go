@@ -179,10 +179,9 @@ func (a *App) PressAtWith(selector string, at driver.Point, mods driver.Modifier
 	m := a.pick(selector, "view", func(m *View) (*View, bool) { return m, true })
 	page := m.pagePoint(at)
 	v := a.pressableAt(page)
-	if v == nil {
+	if !a.pressAt(v, page, 0, mods) {
 		a.t.Fatalf("nsgotest: nothing pressable at %v in %q\n%s", at, selector, a.Dump())
 	}
-	a.pressAt(v, page, 0, mods)
 	a.done()
 }
 
@@ -200,32 +199,71 @@ func modifierNames(mods driver.Modifiers) string {
 	return strings.Join(names, "+")
 }
 
-// pressAt presses v at the surface point at.
-func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers) {
+// pressAt presses v at the surface point at. With v nil it only accepts
+// an iOS keyboard tap on a scroll view's unhandled content.
+func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers) bool {
 	a.t.Helper()
-	field := v.Kind == KindInput && focusable(v)
 	if a.target != nil {
-		if field {
+		if v == nil {
+			return false
+		}
+		if v.Kind == KindInput && focusable(v) {
 			a.target.prepareKeyboard()
 		}
 		a.target.press(at, 0, mods)
-		return
+		return true
 	}
-	if v.Kind == KindNative && v.Component == driver.SwitchComponent {
+	var hit *View
+	var tap keyboardTap
+	ios := a.iosTouch()
+	if ios {
+		hit = a.viewAt(at, func(*View) bool { return true })
+		tap = a.scrollKeyboardTap(hit, true)
+	}
+	if v == nil && tap.field == nil {
+		return false
+	}
+	if v != nil && v.Kind == KindNative && v.Component == driver.SwitchComponent {
 		// The system switch takes the press itself, as on a target, and reports the value it flips to.
 		if v.NativeProps["disabled"] == true || v.disabled(nil) {
 			a.t.Fatalf("nsgotest: the system switch is disabled: a pressable view that takes no input\n%s", a.Dump())
 		}
+		a.dismissForTap(tap)
 		checked, _ := v.NativeProps["checked"].(bool)
 		a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: !checked})
-		return
+		return true
 	}
-	a.countClick(v)
 	a.inputBy(driver.ModalityPointer)
 	a.touchAt(driver.GestureBegan, at, 0)
-	a.pressOutside(v, at)
-	a.keyboardAwayOnTap(v)
-	// A pointer's press takes the keyboard focus off pressable views and moves it into an editable field it hits.
+	outside := v
+	if outside == nil {
+		outside = hit
+	}
+	a.pressOutside(outside, at)
+	if !ios {
+		tap = a.scrollKeyboardTap(v, false)
+	}
+	a.dismissForTap(tap)
+	if v == nil {
+		a.touchAt(driver.GestureEnded, at, 0)
+		return true
+	}
+	a.countClick(v)
+	a.focusOnPress(v)
+	for _, k := range []driver.EventKind{driver.EventPressDown, driver.EventPressUp, driver.EventPress} {
+		ev := a.pressEvent(v, at)
+		ev.Kind, ev.Index, ev.Count = k, index, a.clicks
+		ev.Modifiers = mods
+		a.send(v, ev)
+	}
+	a.touchAt(driver.GestureEnded, at, 0)
+	return true
+}
+
+// focusOnPress takes keyboard focus off pressable views and moves it to an
+// editable field when the press hits one.
+func (a *App) focusOnPress(v *View) {
+	field := v.Kind == KindInput && focusable(v)
 	for _, o := range a.views {
 		if o.Focused && (o.Kind != KindInput && a.tabs() || field && o != v) {
 			a.setFocus(o, false)
@@ -236,13 +274,6 @@ func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers
 		a.setFocus(v, true)
 		a.Settle()
 	}
-	for _, k := range []driver.EventKind{driver.EventPressDown, driver.EventPressUp, driver.EventPress} {
-		ev := a.pressEvent(v, at)
-		ev.Kind, ev.Index, ev.Count = k, index, a.clicks
-		ev.Modifiers = mods
-		a.send(v, ev)
-	}
-	a.touchAt(driver.GestureEnded, at, 0)
 }
 
 // pressEvent is a press on v at the surface point at, one click with no
@@ -1631,47 +1662,4 @@ func (a *App) Back() {
 	}
 	a.dispatch(driver.Event{Kind: driver.EventBack, ID: a.rootID})
 	a.done()
-}
-
-// keyboardAwayOnTap puts the software keyboard away for a tap on v, as the scroll view v is in does while a field shows it on iOS and Android, by KeyboardShouldPersistTaps (driver.KeyboardTaps): KeyboardTapsNever, the default, on every tap but one in a field, KeyboardTapsHandled on one on nothing that takes presses, KeyboardTapsAlways never. The tap goes on to what it landed on either way, as UIKit's recognizer cancels no touches (internal/platform/ios/behavior.go, newScroll) and Android's dismisses the keyboard beside the tap (Scrolling.java, tapped).
-func (a *App) keyboardAwayOnTap(v *View) {
-	if a.env == nil || a.env.Idiom == driver.IdiomTV || (a.env.OS != driver.OSIOS && a.env.OS != driver.OSAndroid) || v.Kind == KindInput {
-		return
-	}
-	var field *View
-	for _, o := range a.views {
-		if o.Focused && o.Kind == KindInput {
-			field = o
-			break
-		}
-	}
-	if field == nil {
-		return
-	}
-	var scroll *View
-	handled := false
-	for p := v; p != nil; p = p.Parent {
-		if p.Kind == KindInput {
-			// A tap in a field, as on its caret, is the field's.
-			return
-		}
-		if p.Kind == KindScroll {
-			scroll = p
-			break
-		}
-		handled = handled || pointerPressable(p)
-	}
-	if scroll == nil {
-		return
-	}
-	switch scroll.Scroll.Behavior.KeyboardShouldPersistTaps {
-	case driver.KeyboardTapsAlways:
-		return
-	case driver.KeyboardTapsHandled:
-		if handled {
-			return
-		}
-	}
-	a.setFocus(field, false)
-	a.Settle()
 }

@@ -58,6 +58,8 @@ core.Scroll{Behavior: core.ScrollBehavior{
 }, Children: []core.Node{form}}
 ```
 
+On iOS, `KeyboardTapsHandled` keeps the keyboard open when a button in the scroll view is tapped, but a tap on empty space still dismisses it. The default, `KeyboardTapsNever`, dismisses the keyboard on either tap without cancelling it. Dismissal can move the form while you tap, so use `KeyboardTapsHandled` to keep a Send or Save button in place. `KeyboardTapsAlways` leaves dismissal to the app. A tap into another field can move focus in any mode.
+
 `cx.Env().KeyboardHeight()` and `cx.Env().KeyboardDuration()` read the keyboard's size and timing in code, and `cx.Env().SafeArea()` the insets around the screen.
 
 ## Choices

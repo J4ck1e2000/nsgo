@@ -67,6 +67,8 @@ For trusted events inside a native `WebView`, check `Env.CanSendInput` and call 
 
 A press can name a text field directly. Read `app.Find("id:field").Focused` after the step headless or on any target, including when a press handler focuses the field.
 
+To test a scrollable form's iOS keyboard taps headless, pass `nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone})`. Type into the field, press the button, and assert its action and the field's focus. `KeyboardTapsHandled` keeps the keyboard open for a button tap; `KeyboardTapsNever` (the default) dismisses it without cancelling the tap. [Forms](https://nsgo.dev/docs/forms.md#focus-and-the-keyboard)
+
 `Select(selector, start, end)` uses UTF-16 offsets. On iOS, Android and HarmonyOS targets it moves the native field's range and reads it back; selection callbacks no longer skip those tests. HarmonyOS typing and clipboard, select-all and Backspace keys act on the reported range after keymap matching. Desktop and web targets retain their select-all/arrow-key path.
 
 Use `app.SelectTab("id:tabs", 1)` to choose the second item of a mounted `mobile.TabBar`. It works headless with an iOS or Android `Environment` and drives the native tab bar on iOS and Android targets; use it for phone navigation instead of model-only `Emit`.
