@@ -382,6 +382,12 @@ func TestAppleOSOf(t *testing.T) {
 	if _, _, ok := appleOSOf("macos_arm64"); ok {
 		t.Error("macos_arm64 is an iOS or tvOS target")
 	}
+	if got := iosWidgetTarget(true); got.sdk != "iphonesimulator" || got.triple != simArch+"-apple-ios15.0-simulator" || !got.ios {
+		t.Errorf("iosWidgetTarget(true) = %+v", got)
+	}
+	if got := iosWidgetTarget(false); got.sdk != "iphoneos" || got.triple != "arm64-apple-ios15.0" || !got.ios {
+		t.Errorf("iosWidgetTarget(false) = %+v", got)
+	}
 }
 
 func TestPickDeviceOfItsOS(t *testing.T) {

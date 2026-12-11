@@ -304,11 +304,12 @@ var hostBackends = []string{
 func goListFor(ctx context.Context, p *project, target string, args ...string) ([]byte, error) {
 	var env []string
 	if target != "" {
-		goos, _, _ := strings.Cut(target, "_")
+		goos, arch, _ := strings.Cut(target, "_")
 		switch goos {
 		case "ios", "tvos", "watchos":
 			// Listing files needs only the target's build context, not its SDK or compiler, so the test host check runs before the tool looks for Xcode.
-			env = []string{"GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1"}
+			goarch, _ := appleArch(runtime.GOARCH, arch == "simulator")
+			env = []string{"GOOS=ios", "GOARCH=" + goarch, "CGO_ENABLED=1"}
 		case "android":
 			env = []string{"GOOS=android", "GOARCH=arm64", "CGO_ENABLED=0"}
 		default:

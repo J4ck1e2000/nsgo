@@ -121,7 +121,8 @@ func TestAppleMinimumReachesLinkingAndEmbeddedFrameworks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(env, "\n"), "arm64-apple-ios18.2-simulator") {
+	_, simArch := appleArch(runtime.GOARCH, true)
+	if !strings.Contains(strings.Join(env, "\n"), simArch+"-apple-ios18.2-simulator") {
 		t.Fatalf("deployment target missing: %v", env)
 	}
 	if iOS.minimum != "15.0" {

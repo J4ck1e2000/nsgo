@@ -322,10 +322,7 @@ func macWidgetTarget(arch string) widgetTarget {
 }
 
 func iosWidgetTarget(simulator bool) widgetTarget {
-	if simulator {
-		return widgetTarget{sdk: "iphonesimulator", triple: "arm64-apple-ios15.0-simulator", ios: true}
-	}
-	return widgetTarget{sdk: "iphoneos", triple: "arm64-apple-ios15.0", ios: true}
+	return widgetTarget{sdk: iOS.sdkName(simulator), triple: iOS.triple(simulator), ios: true}
 }
 
 // compiledWidgets are the widget extension's executable and the library of Swift that compileWidgets made, with the App Intents metadata of each.

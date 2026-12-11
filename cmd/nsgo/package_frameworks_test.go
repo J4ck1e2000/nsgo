@@ -653,8 +653,8 @@ func TestPackageFrameworksSimulatorE2E(t *testing.T) {
 	dep := filepath.Join(filepath.Dir(p.Dir), "dep")
 	manifest := "version: 2\nlibraries:\n"
 	for _, c := range []struct{ target, sdk, triple string }{
-		{"ios_simulator", "iphonesimulator", "arm64-apple-ios15.0-simulator"},
-		{"tvos_simulator", "appletvsimulator", "arm64-apple-tvos17.0-simulator"},
+		{"ios_simulator", iOS.sdkName(true), iOS.triple(true)},
+		{"tvos_simulator", tvOS.sdkName(true), tvOS.triple(true)},
 	} {
 		// An empty library: what NSGo checks, places and signs is the file, not its code.
 		lib := filepath.Join(dep, "lib", c.target, "Fixture")
