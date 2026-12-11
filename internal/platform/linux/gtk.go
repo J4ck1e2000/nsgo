@@ -184,6 +184,7 @@ var (
 	gtkWidgetGetWidth                      func(uintptr) int32
 	gtkWidgetGetHeight                     func(uintptr) int32
 	gtkWidgetGetNative                     func(uintptr) uintptr
+	gtkWidgetGetDisplay                    func(uintptr) uintptr
 	gtkWidgetGetScaleFactor                func(uintptr) int32
 	gtkWidgetGetStyleContext               func(uintptr) uintptr
 	gtkWidgetGetParent                     func(uintptr) uintptr
@@ -598,6 +599,7 @@ func bind() {
 	bindSyscall(&gtkWidgetGetWidth, gtkLib, "gtk_widget_get_width")
 	bindSyscall(&gtkWidgetGetHeight, gtkLib, "gtk_widget_get_height")
 	bindSyscall(&gtkWidgetGetNative, gtkLib, "gtk_widget_get_native")
+	bindSyscall(&gtkWidgetGetDisplay, gtkLib, "gtk_widget_get_display")
 	bindSyscall(&gtkWidgetGetScaleFactor, gtkLib, "gtk_widget_get_scale_factor")
 	purego.RegisterLibFunc(&gtkWidgetGetStyleContext, gtkLib, "gtk_widget_get_style_context")
 	bindSyscall(&gtkWidgetGetParent, gtkLib, "gtk_widget_get_parent")
@@ -736,6 +738,7 @@ func bind() {
 	bindWidget()
 	bindRasterGTK()
 	bindDecor()
+	bindCaptionIcons()
 	bindFileDrop()
 	bindFileDrag()
 	bindPaste()
