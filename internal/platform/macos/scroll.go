@@ -1230,11 +1230,14 @@ func (v *view) thumbRect() (driver.Bounds, driver.Points, bool) {
 	return v.bar().Indicator()
 }
 
+// scrollRTL is the direction of the drawn and accessible scroll bar.
+func (v *view) scrollRTL() bool { return v.surface != nil && v.surface.rtl }
+
 // bar returns the view's scroll bar, as the shared geometry lays it out.
 func (v *view) bar() scrollbar.Bar {
 	s := v.sc
 	z := driver.Points(s.zoom)
-	b := scrollbar.Bar{Horizontal: s.config.Horizontal, RTL: v.surface != nil && v.surface.rtl, Frame: v.frame.Size,
+	b := scrollbar.Bar{Horizontal: s.config.Horizontal, RTL: v.scrollRTL(), Frame: v.frame.Size,
 		Content: driver.Size{Width: s.content.Width * z, Height: s.content.Height * z}, Offset: s.at, Inset: s.config.Behavior.ContentInset,
 		VirtualTotal: s.config.VirtualTotal, VirtualOrigin: s.config.VirtualOrigin}
 	if s.phase.kind == onThumb && s.phase.virtual {
