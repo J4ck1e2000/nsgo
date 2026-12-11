@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -70,7 +71,11 @@ func (sys *appleOS) sdkName(simulator bool) string {
 
 // triple is clang's target.
 func (sys *appleOS) triple(simulator bool) string {
-	t := "arm64-apple-" + sys.target + sys.minimum
+	arch := "arm64"
+	if simulator && runtime.GOARCH == "amd64" {
+		arch = "x86_64"
+	}
+	t := arch + "-apple-" + sys.target + sys.minimum
 	if simulator {
 		t += "-simulator"
 	}
@@ -107,7 +112,11 @@ func iosEnv(ctx context.Context, sys *appleOS, simulator bool) ([]string, error)
 		return nil, err
 	}
 	flags := "-isysroot " + sdk + " -target " + sys.triple(simulator)
-	return []string{"GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1",
+	arch := "arm64"
+	if simulator && runtime.GOARCH == "amd64" {
+		arch = "amd64"
+	}
+	return []string{"GOOS=ios", "GOARCH=" + arch, "CGO_ENABLED=1",
 		"CC=" + clang + " " + flags, "CGO_CFLAGS=" + flags, "CGO_LDFLAGS=" + flags}, nil
 }
 
