@@ -16,10 +16,9 @@ import (
 // shows, so the app's content reaches the window's top while GTK still
 // rounds its corners, draws its shadow and resizes it from its edges, and
 // squares them when maximized or tiled. Over the app the surface draws
-// Linux's native circular/themed caption buttons using the desktop's
-// gtk-decoration-layout placement (left and right sides) and GTK theme
-// colors, and takes the pointer over them before any view. A transparent
-// window stays undecorated.
+// Linux's circular caption buttons using the desktop's gtk-decoration-layout,
+// GTK palette and symbolic icons, and takes the pointer over them before any
+// view. A transparent window stays undecorated.
 
 var (
 	gtkStyleContextLookupColor func(context uintptr, name *byte, color *gdkRGBA) int32
@@ -83,6 +82,7 @@ type captionState struct {
 	pressed caption.Button
 	// drawn is the look the buttons were last drawn in, so a change of it redraws them.
 	drawn captionLook
+	icons captionIcons
 }
 
 // captionLook is what the buttons' drawing depends on beside the pointer.
@@ -346,6 +346,10 @@ func (w *window) snapshotCaption(snap uintptr, width float32) {
 	px := func(p driver.Points) driver.Points { return driver.Points(math.Round(float64(p) * scale)) }
 	pt := func(v driver.Points) float32 { return float32(float64(v) / scale) }
 	g := caption.LayoutWith(w.caption.controls, px(caption.Height(w.chrome.height)), px, look.placement)
+	var icons *captionIcons
+	if w.caption.controls != driver.WindowControlsSystem && look.placement.LeftCount+look.placement.RightCount > 0 {
+		icons = w.captionIcons()
+	}
 	glyph := px(captionGlyphSize(w.caption.controls))
 	circle := px(linuxCaptionCircleSize)
 	stroke := max(px(1), 1)
@@ -371,6 +375,12 @@ func (w *window) snapshotCaption(snap uintptr, width float32) {
 			gtkSnapshotPop(snap)
 		}
 		fg := look.palette.foreground(hovered, enabled, look.inactive)
+		if icons != nil {
+			if icon := icons.paintable(b, look.maximized); icon != 0 {
+				icons.snapshot(icon, snap, pt(bx+bw/2)-captionIconSize/2, pt(by+bh/2)-captionIconSize/2, fg)
+				return
+			}
+		}
 		x, y := bx+(bw-glyph)/2, by+(bh-glyph)/2
 		switch {
 		case b == caption.Minimize:

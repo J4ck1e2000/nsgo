@@ -1471,6 +1471,7 @@ func (w *window) releaseSurface() {
 	}
 	w.removeMaterial()
 	w.removeTitleBarColor()
+	w.caption.icons.release()
 	w.releaseTitlebars()
 	if w.contrastHandler != 0 {
 		gSignalHandlerDisconnect(gnomeA11ySettingsForWatch(), w.contrastHandler)

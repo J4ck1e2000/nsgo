@@ -63,7 +63,6 @@ var (
 	gtkPopoverSetOffset         func(uintptr, int32, int32)
 	gtkPopoverPresent           func(uintptr)
 	gtkWidgetSetCanFocus        func(uintptr, int32)
-	gtkWidgetGetDisplay         func(uintptr) uintptr
 	gdkPopupGetPositionX        func(uintptr) int32
 	gdkPopupGetPositionY        func(uintptr) int32
 	gdkPopupGetRectAnchor       func(uintptr) int32
@@ -82,7 +81,6 @@ var (
 		gtk(&gtkPopoverSetOffset, "gtk_popover_set_offset")
 		gtk(&gtkPopoverPresent, "gtk_popover_present")
 		gtk(&gtkWidgetSetCanFocus, "gtk_widget_set_can_focus")
-		gtk(&gtkWidgetGetDisplay, "gtk_widget_get_display")
 		gtk(&gdkPopupGetPositionX, "gdk_popup_get_position_x")
 		gtk(&gdkPopupGetPositionY, "gdk_popup_get_position_y")
 		gtk(&gdkPopupGetRectAnchor, "gdk_popup_get_rect_anchor")
