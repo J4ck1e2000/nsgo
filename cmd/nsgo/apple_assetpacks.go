@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 )
 
@@ -52,7 +53,8 @@ func addIOSAssetDownloader(ctx context.Context, p *project, app string, simulato
 	if err != nil {
 		return err
 	}
-	triple := "arm64-apple-ios26.0"
+	_, clangArch := appleArch(runtime.GOARCH, simulator)
+	triple := clangArch + "-apple-ios26.0"
 	if simulator {
 		triple += "-simulator"
 	}

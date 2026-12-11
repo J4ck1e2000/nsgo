@@ -93,7 +93,8 @@ func addTargetSlices(target string) ([]addTargetSlice, error) {
 	case "web", "miniprogram", "minigame", "harmonyos":
 		return []addTargetSlice{{env: []string{"GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0"}, tags: targetTags(target)}}, nil
 	case "ios", "tvos", "watchos":
-		return []addTargetSlice{{nativeTarget: nativeTarget(target), env: []string{"GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1"}, tags: targetTags(target)}}, nil
+		goarch, _ := appleArch(runtime.GOARCH, arch == "simulator")
+		return []addTargetSlice{{nativeTarget: nativeTarget(target), env: []string{"GOOS=ios", "GOARCH=" + goarch, "CGO_ENABLED=1"}, tags: targetTags(target)}}, nil
 	case "android":
 		cgo := "0"
 		if arch != "arm64" {

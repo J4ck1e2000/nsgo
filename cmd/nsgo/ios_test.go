@@ -320,7 +320,42 @@ func TestTVOSProject(t *testing.T) {
 	}
 }
 
+func TestAppleArch(t *testing.T) {
+	for _, tc := range []struct{ host, goarch, clang string }{
+		{"amd64", "amd64", "x86_64"},
+		{"arm64", "arm64", "arm64"},
+	} {
+		if goarch, clang := appleArch(tc.host, true); goarch != tc.goarch || clang != tc.clang {
+			t.Errorf("appleArch(%s, simulator) = %s, %s; want %s, %s", tc.host, goarch, clang, tc.goarch, tc.clang)
+		}
+		if goarch, clang := appleArch(tc.host, false); goarch != "arm64" || clang != "arm64" {
+			t.Errorf("appleArch(%s, device) = %s, %s; want arm64, arm64", tc.host, goarch, clang)
+		}
+	}
+}
+
+func TestAddTargetSlicesApplesArch(t *testing.T) {
+	simGoarch, _ := appleArch(runtime.GOARCH, true)
+	for _, target := range []string{"ios_simulator", "tvos_simulator", "watchos_simulator"} {
+		got, err := addTargetSlices(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"GOOS=ios", "GOARCH=" + simGoarch, "CGO_ENABLED=1"}; !slices.Equal(got[0].env, want) {
+			t.Errorf("%s's env = %v, want %v", target, got[0].env, want)
+		}
+	}
+	got, err := addTargetSlices("ios")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1"}; !slices.Equal(got[0].env, want) {
+		t.Errorf("ios's env = %v, want %v", got[0].env, want)
+	}
+}
+
 func TestAppleOSOf(t *testing.T) {
+	_, simArch := appleArch(runtime.GOARCH, true)
 	for target, want := range map[string]struct {
 		sys       *appleOS
 		simulator bool
@@ -328,9 +363,9 @@ func TestAppleOSOf(t *testing.T) {
 		triple    string
 	}{
 		"ios":            {iOS, false, "iphoneos", "arm64-apple-ios15.0"},
-		"ios_simulator":  {iOS, true, "iphonesimulator", "arm64-apple-ios15.0-simulator"},
+		"ios_simulator":  {iOS, true, "iphonesimulator", simArch + "-apple-ios15.0-simulator"},
 		"tvos":           {tvOS, false, "appletvos", "arm64-apple-tvos17.0"},
-		"tvos_simulator": {tvOS, true, "appletvsimulator", "arm64-apple-tvos17.0-simulator"},
+		"tvos_simulator": {tvOS, true, "appletvsimulator", simArch + "-apple-tvos17.0-simulator"},
 	} {
 		sys, simulator, ok := appleOSOf(target)
 		if !ok || sys != want.sys || simulator != want.simulator {

@@ -69,12 +69,18 @@ func (sys *appleOS) sdkName(simulator bool) string {
 	return sys.sdk
 }
 
+// appleArch names the Go and clang architectures an Apple build uses: arm64 on
+// devices, and for simulators the host's, as an Intel Mac's simulator runs x86_64.
+func appleArch(hostArch string, simulator bool) (goarch, clang string) {
+	if simulator && hostArch == "amd64" {
+		return "amd64", "x86_64"
+	}
+	return "arm64", "arm64"
+}
+
 // triple is clang's target.
 func (sys *appleOS) triple(simulator bool) string {
-	arch := "arm64"
-	if simulator && runtime.GOARCH == "amd64" {
-		arch = "x86_64"
-	}
+	_, arch := appleArch(runtime.GOARCH, simulator)
 	t := arch + "-apple-" + sys.target + sys.minimum
 	if simulator {
 		t += "-simulator"
@@ -112,11 +118,8 @@ func iosEnv(ctx context.Context, sys *appleOS, simulator bool) ([]string, error)
 		return nil, err
 	}
 	flags := "-isysroot " + sdk + " -target " + sys.triple(simulator)
-	arch := "arm64"
-	if simulator && runtime.GOARCH == "amd64" {
-		arch = "amd64"
-	}
-	return []string{"GOOS=ios", "GOARCH=" + arch, "CGO_ENABLED=1",
+	goarch, _ := appleArch(runtime.GOARCH, simulator)
+	return []string{"GOOS=ios", "GOARCH=" + goarch, "CGO_ENABLED=1",
 		"CC=" + clang + " " + flags, "CGO_CFLAGS=" + flags, "CGO_LDFLAGS=" + flags}, nil
 }
 
