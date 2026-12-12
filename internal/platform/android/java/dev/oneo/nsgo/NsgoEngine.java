@@ -758,8 +758,7 @@ public final class NsgoEngine {
                         }
                         target.onMessage(message.kind, message.payload);
                     } else if (targetId == 0 && Protocol.isControlBatch(message.payload)) {
-                        // Detach and reattach exchange the primary under this lock.
-                        // Never send its holds to another attached surface or replay pixels.
+                        // Detach and reattach exchange the primary under this lock; never send its holds to another attached surface or replay pixels.
                         synchronized (this) {
                             target = surfaces.get(0);
                             if (target == null) target = detachedPrimaryListener();

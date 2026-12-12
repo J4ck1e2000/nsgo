@@ -349,8 +349,7 @@ public final class MultiSurfaceLifecycleCheck {
 
         DataOutputStream wire = new DataOutputStream(toEngine);
         writeHandshakeReply(wire, Protocol.HANDSHAKE_ACCEPTED, 2, 1, 2, engine.engineId(), Protocol.SUPPORTED_FEATURES, "");
-        // Only root-zero controls for the detached primary may pass. Drop
-        // the last widget batch with its paired pixels, and an overlay's control.
+        // Only root-zero controls for the detached primary may pass. Drop the last widget batch with its paired pixels, and an overlay's control.
         writeFrame(wire, Protocol.PIXEL_FRAME, new byte[]{0, 0, 0, 1});
         writeFrame(wire, Protocol.BATCH, ByteBuffer.allocate(8).putInt(0).putInt(1).array());
         writeFrame(wire, Protocol.BATCH, ByteBuffer.allocate(8).putInt(1).putInt(0).array());
