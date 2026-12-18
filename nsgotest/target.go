@@ -318,8 +318,9 @@ func (t *target) applyLive(b *driver.MountBatch) {
 // quietFor is how long nothing must change for a step to be over, and
 // settleWait how long a step waits for that.
 const (
-	quietFor   = 100 * time.Millisecond
-	settleWait = 5 * time.Second
+	quietFor    = 100 * time.Millisecond
+	settleWait  = 5 * time.Second
+	measurePoll = 50 * time.Millisecond
 )
 
 // startTarget opens the app on the platform: a root view, view, or an app's function, fn.
@@ -761,7 +762,7 @@ func (t *target) settleUntil(deadline time.Time) {
 				}
 				quiet = time.Now()
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(measurePoll)
 		}
 	}
 	quiet := time.Now()
@@ -1117,6 +1118,14 @@ func (t *target) advance(d time.Duration, run bool) {
 		return
 	}
 	if t.a.measure {
+		// Each queued commit can hold a whole frame of pixels. Keep the
+		// model current without adding its work to the measured interval.
+		until := time.Now().Add(d)
+		for d > measurePoll {
+			time.Sleep(measurePoll)
+			t.drain()
+			d = time.Until(until)
+		}
 		time.Sleep(d)
 		t.runPosts()
 		t.drain()

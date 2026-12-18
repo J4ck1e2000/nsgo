@@ -55,7 +55,7 @@ The gallery's `TestPerfPixels960` and `TestPerfPixels1080` stream a 960×540 or 
 | Windows 11 test machine, no GPU, 64 Hz | 54.7 fps, 45 of 327 missed; core 0.3–0.5 ms | 32.5 fps, 1 of 193 missed; core 0.8–1.4 ms |
 | Android API 35 x86_64 emulator, software GPU | not measured | 2.3 fps; core 180–450 ms a frame through the pipe |
 
-Every capture taken after the timing showed a whole version. Windows' and Linux's software rendering, not the core, bounds their frame rates, and the emulator's pipe and bitmap copy its; on a phone a 1920×1080 copy is four times the Pixel 3 XL's 5 ms pipe write above, past a 60 Hz frame. On macOS and Linux the process grew by about one copy a frame while streaming, garbage the collector reached late (#4967).
+Every capture taken after the timing showed a whole version. Windows' and Linux's software rendering, not the core, bounds their frame rates, and the emulator's pipe and bitmap copy its; on a phone a 1920×1080 copy is four times the Pixel 3 XL's 5 ms pipe write above, past a 60 Hz frame. The memory growth seen on macOS and Linux came from the test model queuing every frame for the whole measurement, not from the image view (#4967).
 
 `Scope.ImageSize` answers a pixel source at once with its buffer's size, `PrefetchImage` with success, and `KeepImage` with a no-op release, without asking the platform.
 
