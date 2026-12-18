@@ -194,6 +194,22 @@ func TestUpdateRunsOnceAtATime(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool { return len(app.Installs) == 2 })
 }
 
+func TestMissingAgentAtAuthorizationOffersThePage(t *testing.T) {
+	fakeDownload(t)
+	app := startOn(t, driver.OSLinux, signedNewer)
+	app.InstallPackage = func(string) error { return errors.New(updater.MissingAgent) }
+	app.Press("text:Check")
+	app.Answer(0)
+	app.WaitUntil(5*time.Second, func() bool { return len(app.Alerts()) == 1 })
+	if a := app.Alerts()[0]; !strings.Contains(a.Message, "polkit authentication agent") || a.Actions[0].Label != "Open Page" {
+		t.Fatalf("alert %+v", a)
+	}
+	app.Answer(0)
+	if !slices.Equal(app.OpenedURLs, []string{signedNewer.URL}) || app.Restarts != 0 {
+		t.Fatalf("opened %v, restarts %d", app.OpenedURLs, app.Restarts)
+	}
+}
+
 func TestFailedInstallsOfferThePage(t *testing.T) {
 	for _, c := range []struct {
 		name                    string

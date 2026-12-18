@@ -7,6 +7,16 @@ import "github.com/nsgo-dev/nsgo/core"
 // Manager is dpkg, pacman, rpm, Nix, Guix, Homebrew, Flatpak or Snap, as each spells itself, setup for a Windows copy NSGo's setup installed, whose Package is the app's ID and which is Direct, or "". nsgo build marks the direct channel's Debian and Arch packages in their metadata, with the control field NSGo-Channel: direct and the .PKGINFO entry xdata = nsgo-channel=direct, rather than with a file they install, so a package a distribution, a PPA or an AUR PKGBUILD builds, from source or from the release's files, is not Direct.
 type Origin = core.UpdaterOrigin
 
+// Origin.PackageError reports a known obstacle to installing a Linux package before the policy runs. The default policy offers the release page for a direct package in this case.
+const (
+	// MissingPkexec means pkexec was not found on PATH.
+	MissingPkexec = core.UpdaterMissingPkexec
+	// MissingPolkit means the polkit authority could not be reached.
+	MissingPolkit = core.UpdaterMissingPolkit
+	// MissingAgent means authentication requires an agent and none is available.
+	MissingAgent = core.UpdaterMissingAgent
+)
+
 // OriginKind is the form an installed copy takes.
 type OriginKind = core.UpdaterOriginKind
 
@@ -31,7 +41,7 @@ type Action = core.UpdaterAction
 const (
 	// ActionNone leaves the copy to its Manager: it reports ManagedStore with Store naming the Manager, or ManagedChannel when none is known, and checks no feed and keeps no schedule.
 	ActionNone = core.UpdaterActionNone
-	// ActionPackage installs the release's package through the Manager: dpkg or pacman, which asks the user for administrator rights through pkexec, or on Windows the release's setup, which runs quietly once the app quits and starts it again: ManagedSelf.
+	// ActionPackage installs the release's package through pkexec on Linux (apt-get when available, otherwise dpkg, or pacman for Arch), or runs the release's setup quietly on Windows once the app quits and starts it again: ManagedSelf.
 	ActionPackage = core.UpdaterActionPackage
 	// ActionReplace replaces the AppImage or portable Windows executable the app runs from, or the macOS app bundle, in place: ManagedSelf.
 	ActionReplace = core.UpdaterActionReplace
@@ -39,5 +49,5 @@ const (
 	ActionPage = core.UpdaterActionPage
 )
 
-// DefaultPolicy is the conservative update policy an app has unless it sets its own: an AppImage or a portable Windows executable whose directory is writable, or a macOS bundle the app may replace, replaces itself, a read-only one or an executable no package manager owns offers the release's page, a package carrying NSGo's direct-release marker installs the next one through dpkg or pacman, a copy NSGo's Windows setup installed runs the next setup, or offers the page where the app may not write its directory, and every other copy, owned without the marker or unknown, is left to its package manager (ActionNone), so pkexec never runs for a package NSGo did not build for the direct channel.
+// DefaultPolicy replaces a writable AppImage, portable Windows executable or macOS bundle, and installs the next package for a direct Linux package or Windows setup copy. It offers the release page for a read-only copy, an unowned executable or a direct package with a PackageError, and leaves every other copy to its package manager (ActionNone).
 func DefaultPolicy(o Origin) Action { return core.DefaultUpdaterPolicy(o) }

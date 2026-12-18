@@ -50,7 +50,7 @@ func TestLinuxInstallCommand(t *testing.T) {
 		wantCmd string
 		wantExt string
 	}{
-		{"/tmp/hello.deb", `dpkg --install "$pkg"`, ".deb"},
+		{"/tmp/hello.deb", `apt-get install -y --no-remove "$pkg"`, ".deb"},
 		{"/tmp/hello.pkg.tar.gz", `pacman --upgrade --noconfirm "$pkg"`, ".pkg.tar.gz"},
 		{"/tmp/hello.pkg.tar.zst", `pacman --upgrade --noconfirm "$pkg"`, ".pkg.tar.zst"},
 	} {
@@ -91,13 +91,25 @@ func TestLinuxInstallCommandHardenedScriptExecution(t *testing.T) {
 		filename string
 		mgr      string
 	}{
-		{"deb", "staged.deb", "dpkg"},
+		{"deb", "staged.deb", "apt-get"},
+		{"deb without apt", "staged.deb", "dpkg"},
 		{"arch-gz", "staged.pkg.tar.gz", "pacman"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
 			logFile := filepath.Join(t.TempDir(), "mgr.log")
+			// Never discover a real package manager on the test host.
+			for _, name := range []string{"mktemp", "head", "rm", "sha256sum", "shasum"} {
+				if path, err := exec.LookPath(name); err == nil {
+					if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			writeFakeScript(t, bin, tc.mgr, `printf '%s\n' "$@" >> '`+logFile+`'`)
+			if tc.mgr == "apt-get" {
+				writeFakeScript(t, bin, "dpkg", `echo dpkg >> '`+logFile+`'`)
+			}
 
 			stageDir := t.TempDir()
 			pkgPath := filepath.Join(stageDir, tc.filename)
@@ -112,7 +124,7 @@ func TestLinuxInstallCommandHardenedScriptExecution(t *testing.T) {
 			runElevated := func() error {
 				// Execute the /bin/sh command that pkexec would run after elevation.
 				cmd := exec.Command(args[1], args[2:]...)
-				cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+				cmd.Env = append(os.Environ(), "PATH="+bin)
 				return cmd.Run()
 			}
 
@@ -133,10 +145,21 @@ func TestLinuxInstallCommandHardenedScriptExecution(t *testing.T) {
 				t.Fatalf("isolated staging directory %q was not cleaned up: %v", filepath.Dir(installedArg), err)
 			}
 
-			// TOCTOU swap: replacing the staged file after download fails closed before dpkg/pacman runs.
 			if err := os.Remove(logFile); err != nil {
 				t.Fatal(err)
 			}
+			if tc.mgr == "apt-get" {
+				// Refusing dependencies must not cause a second install via dpkg.
+				writeFakeScript(t, bin, "apt-get", "exit 100")
+				if err := runElevated(); err == nil {
+					t.Fatal("apt-get failed but the update succeeded")
+				}
+				if _, err := os.Stat(logFile); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("ran dpkg after apt-get failed")
+				}
+				writeFakeScript(t, bin, "apt-get", `echo apt-get >> '`+logFile+`'`)
+			}
+			// A swap after download must fail before any package manager runs.
 			if err := os.WriteFile(pkgPath, []byte("evil-swapped-payload"), 0o600); err != nil {
 				t.Fatal(err)
 			}

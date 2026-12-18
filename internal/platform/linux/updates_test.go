@@ -52,7 +52,7 @@ func TestResolveUpdatesFindsWhereTheCopyCameFrom(t *testing.T) {
 		return driver.UpdateActionNone
 	}
 	c := ResolveUpdates(direct, decide)
-	want := driver.UpdateOrigin{Kind: driver.UpdateOriginPackage, Manager: "dpkg", Package: "hello", Path: exe, Writable: c.Origin.Writable}
+	want := driver.UpdateOrigin{Kind: driver.UpdateOriginPackage, Manager: "dpkg", Package: "hello", Path: exe, Writable: c.Origin.Writable, PackageError: driver.UpdateMissingPkexec}
 	if len(asked) != 1 || asked[0] != want || c.Origin != want || c.Store != "dpkg" {
 		t.Fatalf("asked %+v, resolved %+v", asked, c)
 	}
@@ -432,6 +432,7 @@ func TestInstallUpdateRunsHardenedPkexecFailsClosedOnSwapAndReplacesAppImage(t *
 	mgrLog := filepath.Join(logDir, "mgr.log")
 	// Fake pkexec executes the elevated command directly so the real hardening script runs.
 	fakeCommand(t, bin, "pkexec", `exec "$@"`)
+	fakeCommand(t, bin, "apt-get", `echo "apt-get $@" >> '`+mgrLog+`'`)
 	fakeCommand(t, bin, "dpkg", `echo "dpkg $@" >> '`+mgrLog+`'`)
 	fakeCommand(t, bin, "pacman", `
 if [ "$1" = --query ] && [ "$2" = --owns ]; then
@@ -478,7 +479,7 @@ echo "pacman $@" >> '`+mgrLog+`'
 	}
 
 	gotLog, _ := os.ReadFile(mgrLog)
-	if !strings.Contains(string(gotLog), "dpkg --install /tmp/nsgo-updater-") ||
+	if !strings.Contains(string(gotLog), "apt-get install -y --no-remove /tmp/nsgo-updater-") ||
 		!strings.Contains(string(gotLog), "pacman --upgrade --noconfirm /tmp/nsgo-updater-") {
 		t.Fatalf("expected isolated root-staged installs, got:\n%s", gotLog)
 	}
@@ -520,7 +521,7 @@ echo "pacman $@" >> '`+mgrLog+`'
 		t.Fatal("swapped deb succeeded during pkexec elevation")
 	}
 	if _, err := os.Stat(mgrLog); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("dpkg ran on swapped file during pkexec elevation")
+		t.Fatalf("package manager ran on swapped file during pkexec elevation")
 	}
 
 	// Refused polkit authentication (exit 126) fails the install.

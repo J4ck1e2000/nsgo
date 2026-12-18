@@ -228,7 +228,8 @@ func TestResolveLinuxAsksThePolicy(t *testing.T) {
 		{"unowned, the app declines", nil, choose(driver.UpdateActionNone), driver.UpdateActionNone, driver.UpdateManagedChannel, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeManagers(t, tc.scripts)
+			bin := fakeManagers(t, tc.scripts)
+			writeFakeScript(t, bin, "pkexec", "exit 1")
 			c := ResolveLinux(direct, exe, "", "", tc.decide)
 			state := c.State(false)
 			if c.Action != tc.action || state.Managed != tc.managed || state.Store != tc.store {
@@ -258,8 +259,99 @@ func defaultPolicy(o driver.UpdateOrigin) driver.UpdateAction {
 		return driver.UpdateActionPage
 	case o.Kind == driver.UpdateOriginPackage && o.Direct && o.Can(driver.UpdateActionPackage):
 		return driver.UpdateActionPackage
+	case o.Kind == driver.UpdateOriginPackage && o.Direct && o.PackageError != "":
+		return driver.UpdateActionPage
 	default:
 		return driver.UpdateActionNone
+	}
+}
+
+func TestResolveLinuxMissingPkexec(t *testing.T) {
+	direct := Config{Channel: "direct", Manifest: "https://example.invalid/nsgo-update.yaml", Automatic: true, AutomaticDownloads: true}
+	for _, tc := range []struct {
+		name, query, script string
+		decide              func(driver.UpdateOrigin) driver.UpdateAction
+		managed             driver.UpdateManaged
+	}{
+		{"marked deb", "dpkg-query", dpkgMarkedScript, defaultPolicy, driver.UpdateManagedPage},
+		{"AUR opt-in", "pacman", pacmanOwnsScript + "\n" + pacmanInfoScript, func(driver.UpdateOrigin) driver.UpdateAction { return driver.UpdateActionPackage }, driver.UpdateManagedPage},
+		{"distribution package", "dpkg-query", dpkgPlainScript, defaultPolicy, driver.UpdateManagedStore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeManagers(t, map[string]string{tc.query: tc.script})
+			c := ResolveLinux(direct, "/opt/hello/hello", "", "", func(o driver.UpdateOrigin) driver.UpdateAction {
+				if o.Can(driver.UpdateActionPackage) || o.PackageError != driver.UpdateMissingPkexec {
+					t.Fatalf("policy got %+v", o)
+				}
+				return tc.decide(o)
+			})
+			s := c.State(false)
+			if s.Managed != tc.managed || s.AutomaticChecks != (tc.managed == driver.UpdateManagedPage) || s.AutomaticDownloads ||
+				LinuxOffers(c, "hello.deb") || LinuxOffers(c, "hello.pkg.tar.zst") {
+				t.Fatalf("resolved %+v, state %+v", c, s)
+			}
+		})
+	}
+}
+
+func TestLinuxPackageAuthentication(t *testing.T) {
+	const challenge = `exit 2`
+	const absent = `echo "Error getting session: No session for pid 123" >&2; exit 1`
+	for _, tc := range []struct {
+		name, check, session string
+		tty                  bool
+		want                 string
+	}{
+		{"already authorized", "exit 0", absent, false, ""},
+		{"no authority", `echo "Error getting authority: no system bus" >&2; exit 126`, absent, false, driver.UpdateMissingPolkit},
+		{"no session or terminal", challenge, absent, false, driver.UpdateMissingAgent},
+		{"challenge with a session", challenge, "exit 0", false, ""},
+		{"pkexec text agent", challenge, absent, true, ""},
+		{"unknown response", challenge, "exit 1", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := filepath.Join(t.TempDir(), "prompt")
+			t.Setenv("PROMPT_LOG", prompt)
+			fakeManagers(t, map[string]string{
+				"pkexec": `echo pkexec > "$PROMPT_LOG"`,
+				"pkcheck": `case " $* " in *" --allow-user-interaction "*|*" -u "*) echo pkcheck > "$PROMPT_LOG";; esac
+if [ "$1" = --list-temp ]; then ` + tc.session + `; fi
+` + tc.check,
+			})
+			if got := linuxPackageError(context.Background(), func() bool { return tc.tty }); got != tc.want {
+				t.Fatalf("package failure = %q, want %q", got, tc.want)
+			}
+			if cmd, err := os.ReadFile(prompt); !os.IsNotExist(err) {
+				t.Fatalf("interactive probe %q: %v", cmd, err)
+			}
+		})
+	}
+}
+
+func TestInstallLinuxPackageAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		name, diagnostic, status, want string
+	}{
+		{"no agent", "Error executing command as another user: No authentication agent found.", "127", driver.UpdateMissingAgent},
+		{"no text agent", "Error creating textual authentication agent: Error opening current controlling terminal", "127", driver.UpdateMissingAgent},
+		{"refused", "Error executing command as another user: Request dismissed", "126", "exit status 126"},
+		{"denied", "Error executing command as another user: Not authorized", "127", "exit status 127"},
+		{"apt failure", "unmet dependencies", "100", "exit status 100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("CALLS", log)
+			fakeManagers(t, map[string]string{"pkexec": `echo prompt >> "$CALLS"
+echo "` + tc.diagnostic + `" >&2
+exit ` + tc.status})
+			err := InstallLinuxPackage("/tmp/hello.deb", sha256Hex([]byte("pkg")), 3)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("install: %v, want %q", err, tc.want)
+			}
+			if got, err := os.ReadFile(log); err != nil || string(got) != "prompt\n" {
+				t.Fatalf("authorization attempts %q: %v", got, err)
+			}
+		})
 	}
 }
 

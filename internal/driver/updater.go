@@ -42,6 +42,8 @@ type UpdateOrigin struct {
 	Manager string
 	// Package is the owning package's name, "" with no Manager: the app's ID for NSGo's Windows setup, the name of the key it registers the installation under.
 	Package string
+	// PackageError says why a Linux copy cannot install a package through pkexec, "" when no problem is known.
+	PackageError string
 	// Direct reports that the owning package carries NSGo's direct-release marker, which nsgo build writes into the metadata of the direct channel's Debian and Arch packages and which a package rebuilt from their files does not inherit, and that NSGo's Windows setup, the direct channel's installer, installed the copy.
 	Direct bool
 	// Writable reports whether the app may write the directory holding Path, where replacing the copy in place puts the new one, and for a macOS bundle the bundle itself, which is neither translocated nor on a read-only volume.
@@ -49,6 +51,13 @@ type UpdateOrigin struct {
 	// Path is the AppImage the app runs from, the macOS app bundle, else its executable.
 	Path string
 }
+
+// PackageError values distinguish a missing program, an unreachable authority and a challenge with no agent.
+const (
+	UpdateMissingPkexec = "updater: install pkexec to update packages or open the release page"
+	UpdateMissingPolkit = "updater: start the polkit service to update packages or open the release page"
+	UpdateMissingAgent  = "updater: start a polkit authentication agent in this session or open the release page"
+)
 
 // UpdateOriginKind is the form an installed copy takes (updater.OriginKind).
 type UpdateOriginKind uint8
@@ -85,11 +94,11 @@ const (
 	UpdateActionPage
 )
 
-// Can reports whether the copy can take a: a package only where dpkg or pacman owns it, or NSGo's Windows setup does in a directory the app may write, as the setup never asks for administrator rights and releases carry no other package, and a replacement only of an AppImage or a portable Windows executable whose directory is writable, or a macOS app bundle the app may replace (Writable), as releases carry no other bare executable. Offering the page or nothing is always possible.
+// Can reports whether the copy can take a. Installing a package requires a Linux owner with no known PackageError or NSGo's Windows setup in a writable directory. Replacing an AppImage, a portable Windows executable or a macOS bundle requires Writable. Offering the page or nothing is always possible.
 func (in UpdateOrigin) Can(a UpdateAction) bool {
 	switch a {
 	case UpdateActionPackage:
-		return in.Kind == UpdateOriginPackage && in.Package != "" && (in.Manager == "dpkg" || in.Manager == "pacman" || in.Manager == SetupManager && in.Writable)
+		return in.Kind == UpdateOriginPackage && in.Package != "" && in.PackageError == "" && (in.Manager == "dpkg" || in.Manager == "pacman" || in.Manager == SetupManager && in.Writable)
 	case UpdateActionReplace:
 		return (in.Kind == UpdateOriginAppImage || in.Kind == UpdateOriginPortable || in.Kind == UpdateOriginBundle) && in.Writable
 	case UpdateActionNone, UpdateActionPage:

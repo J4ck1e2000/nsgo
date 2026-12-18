@@ -60,7 +60,7 @@ func LinuxPackageFormat(nameOrURL string) LinuxPackageKind {
 // verified Debian or Arch package staged at pkgPath. The elevated command
 // copies at most expectedSize+1 bytes into a root-owned 0700 directory,
 // verifies its SHA-256 digest against expectedSHA256, and only then invokes
-// dpkg or pacman on the root-owned copy so a file swap during polkit
+// the package manager on the root-owned copy so a file swap during polkit
 // authentication fails closed.
 func LinuxInstallCommand(pkgPath, expectedSHA256 string, expectedSize int64) ([]string, error) {
 	if pkgPath == "" || !filepath.IsAbs(pkgPath) || strings.ContainsRune(pkgPath, 0) {
@@ -77,7 +77,13 @@ func LinuxInstallCommand(pkgPath, expectedSHA256 string, expectedSize int64) ([]
 	switch LinuxPackageFormat(pkgPath) {
 	case LinuxPackageDeb:
 		ext = ".deb"
-		installCmd = `dpkg --install "$pkg"`
+		// Look on pkexec's PATH, not the app's. Never bypass a failed
+		// dependency resolution by trying dpkg after apt-get.
+		installCmd = `if command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "$pkg"
+else
+  dpkg --install "$pkg"
+fi`
 	case LinuxPackageArch:
 		if strings.HasSuffix(filepath.Base(pkgPath), ".pkg.tar.zst") {
 			ext = ".pkg.tar.zst"
@@ -88,7 +94,10 @@ func LinuxInstallCommand(pkgPath, expectedSHA256 string, expectedSize int64) ([]
 	default:
 		return nil, fmt.Errorf("updater: unsupported Linux package %q", filepath.Base(pkgPath))
 	}
-	script := `umask 077
+	// Keep stderr for pkexec's diagnostics alone, not the output of
+	// package managers or their maintainer scripts.
+	script := `exec 2>&1
+umask 077
 src=$1
 want=$2
 limit=$3
@@ -174,6 +183,9 @@ func parsePacmanOwnsOutput(out string) (string, error) {
 
 // LinuxOffers reports whether download, a package the release manifest lists, is how c's copy updates: a Debian package for dpkg's or an Arch package for pacman's when the update policy chose ActionPackage, an AppImage when it chose ActionReplace (ResolveLinux).
 func LinuxOffers(c Config, download string) bool {
+	if !c.Origin.Can(c.Action) {
+		return false
+	}
 	switch LinuxPackageFormat(download) {
 	case LinuxPackageDeb:
 		return c.Action == driver.UpdateActionPackage && c.Origin.Manager == "dpkg"

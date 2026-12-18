@@ -3,6 +3,7 @@
 package updater_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -83,6 +84,35 @@ func TestUpdaterLeavesAnUnmarkedPackageToItsManager(t *testing.T) {
 	app.Press("text:daily")
 	if len(app.UpdateChecks) != 0 {
 		t.Fatal("the schedule checked a copy dpkg manages")
+	}
+}
+
+func TestLinuxPackageFailureOffersReleasePage(t *testing.T) {
+	for _, tc := range []struct{ reason, action string }{
+		{updater.MissingPkexec, "install pkexec"},
+		{updater.MissingPolkit, "start the polkit service"},
+		{updater.MissingAgent, "start a polkit authentication agent"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			origin := markedDeb
+			origin.PackageError = tc.reason
+			if updater.DefaultPolicy(origin) != updater.ActionPage {
+				t.Fatal("default policy did not offer the page")
+			}
+			app, seen := startAs(t, origin)
+			if c := seen.Capability; c.Managed != updater.ManagedPage || c.Origin.PackageError != tc.reason {
+				t.Fatalf("capability %+v", c)
+			}
+			app.Update = func(bool) core.UpdateCheck { return newer }
+			app.Press("text:check")
+			if a := app.Alerts(); len(a) != 1 || !strings.Contains(a[0].Message, tc.action) || a[0].Actions[0].Label != "Open Page" {
+				t.Fatalf("offer %+v", a)
+			}
+			app.Answer(0)
+			if len(app.OpenedURLs) != 1 || app.OpenedURLs[0] != newer.URL || len(app.Installs) != 0 {
+				t.Fatalf("opened %v, installed %v", app.OpenedURLs, app.Installs)
+			}
+		})
 	}
 }
 

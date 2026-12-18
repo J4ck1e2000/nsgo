@@ -91,6 +91,15 @@ func reportedUpdaterState(s driver.UpdaterState, cur UpdaterState) UpdaterState 
 // UpdaterOrigin is the core's part of updater.Origin.
 type UpdaterOrigin = driver.UpdateOrigin
 
+const (
+	// UpdaterMissingPkexec is the core's part of updater.MissingPkexec.
+	UpdaterMissingPkexec = driver.UpdateMissingPkexec
+	// UpdaterMissingPolkit is the core's part of updater.MissingPolkit.
+	UpdaterMissingPolkit = driver.UpdateMissingPolkit
+	// UpdaterMissingAgent is the core's part of updater.MissingAgent.
+	UpdaterMissingAgent = driver.UpdateMissingAgent
+)
+
 // UpdaterOriginKind is the core's part of updater.OriginKind.
 type UpdaterOriginKind = driver.UpdateOriginKind
 
@@ -155,8 +164,8 @@ func DefaultUpdaterPolicy(o UpdaterOrigin) UpdaterAction {
 		return UpdaterActionPage
 	case o.Kind == UpdaterOriginPackage && o.Direct && o.Can(UpdaterActionPackage):
 		return UpdaterActionPackage
-	case o.Kind == UpdaterOriginPackage && o.Manager == driver.SetupManager:
-		// NSGo's setup installed it where the app may not write, which the setup cannot update.
+	case o.Kind == UpdaterOriginPackage && (o.Manager == driver.SetupManager || o.Direct && o.PackageError != ""):
+		// The setup cannot write here or the Linux installer cannot obtain administrator rights.
 		return UpdaterActionPage
 	default:
 		return UpdaterActionNone

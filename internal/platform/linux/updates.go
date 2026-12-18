@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"runtime"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -29,7 +28,7 @@ func (w *window) installPackage(id uint32, path string) {
 
 // installUpdate installs a verified Debian or Arch package through a hardened
 // pkexec wrapper that stages into a root-owned 0700 directory and re-verifies
-// SHA-256 before invoking dpkg/pacman, or atomically replaces the running
+// SHA-256 before invoking apt-get, dpkg or pacman, or atomically replaces the running
 // AppImage while re-verifying SHA-256. Unverified paths, and packages the
 // update policy did not choose for this copy (updates.LinuxOffers), fail
 // closed, so pkexec never runs for a copy the policy left to its package
@@ -52,12 +51,7 @@ func installUpdate(path string, done func(error)) {
 			done(updates.ReplaceAppImage(path, c.Origin.Path, verified.SHA256))
 			return
 		}
-		args, err := updates.LinuxInstallCommand(path, verified.SHA256, verified.Size)
-		if err != nil {
-			done(err)
-			return
-		}
-		done(exec.Command(args[0], args[1:]...).Run())
+		done(updates.InstallLinuxPackage(path, verified.SHA256, verified.Size))
 	}()
 }
 

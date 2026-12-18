@@ -88,6 +88,9 @@ const (
 	textUpdateError
 	textUpdateErrorMessage
 	textInstallError
+	textMissingPkexec
+	textMissingPolkit
+	textMissingAgent
 	textOpenPage
 	textOk
 	textUpdateDevelopment
@@ -104,6 +107,9 @@ var keyOfText = [numTexts]string{
 	"updateError",
 	"updateErrorMessage",
 	"installError",
+	"missingPkexec",
+	"missingPolkit",
+	"missingAgent",
 	"openPage",
 	"ok",
 	"updateDevelopment",
@@ -111,27 +117,27 @@ var keyOfText = [numTexts]string{
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("UpdateLaterYou’re up to dateCan’t check for updatesSomething went wrong while checking for updates. Try again later.Can’t install the updateOpen PageOKThis is a development build. It does not update itself.This build is updated through its distribution channel, not this app.",
+var textsEn = i18n.NewTexts("UpdateLaterYou’re up to dateCan’t check for updatesSomething went wrong while checking for updates. Try again later.Can’t install the updateTo update in this app, install pkexec and restart the app, or get the update from the release page.To update in this app, start the polkit service and restart the app, or get the update from the release page.To update in this app, start a polkit authentication agent in this session and restart the app, or get the update from the release page.Open PageOKThis is a development build. It does not update itself.This build is updated through its distribution channel, not this app.",
 	[]uint16{
-		6, 5, 19, 25, 65, 26, 9, 2, 55, 69,
+		6, 5, 19, 25, 65, 26, 99, 109, 136, 9, 2, 55, 69,
 	})
 
 // textsJa are the messages without arguments in ja.
-var textsJa = i18n.NewTexts("アップデート後で最新の状態ですアップデートを確認できませんアップデートの確認中にエラーが発生しました。後でもう一度お試しください。アップデートをインストールできませんページを開くOKこれは開発ビルドのため、自動アップデートは行われません。このビルドは配布チャネル経由でアップデートされるため、アプリ内からはアップデートできません。",
+var textsJa = i18n.NewTexts("アップデート後で最新の状態ですアップデートを確認できませんアップデートの確認中にエラーが発生しました。後でもう一度お試しください。アップデートをインストールできませんアプリ内で更新するには pkexec をインストールしてアプリを再起動してください。配布ページからも入手できます。アプリ内で更新するには polkit サービスを起動してアプリを再起動してください。配布ページからも入手できます。アプリ内で更新するにはこのセッションで polkit 認証エージェントを起動してアプリを再起動してください。配布ページからも入手できます。ページを開くOKこれは開発ビルドのため、自動アップデートは行われません。このビルドは配布チャネル経由でアップデートされるため、アプリ内からはアップデートできません。",
 	[]uint16{
-		18, 6, 21, 42, 108, 54, 18, 2, 84, 138,
+		18, 6, 21, 42, 108, 54, 155, 155, 191, 18, 2, 84, 138,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("更新稍后已是最新版本无法检查更新检查更新时出错，请稍后再试。无法安装更新打开页面好这是开发版本，不会自行更新。此版本由其分发渠道更新，无法在应用内更新。",
+var textsZhHans = i18n.NewTexts("更新稍后已是最新版本无法检查更新检查更新时出错，请稍后再试。无法安装更新若要在应用内更新，请安装 pkexec 并重启应用。你也可以从发布页面获取更新。若要在应用内更新，请启动 polkit 服务并重启应用。你也可以从发布页面获取更新。若要在应用内更新，请在当前会话中启动 polkit 身份验证代理并重启应用。你也可以从发布页面获取更新。打开页面好这是开发版本，不会自行更新。此版本由其分发渠道更新，无法在应用内更新。",
 	[]uint16{
-		6, 6, 18, 18, 42, 18, 12, 3, 42, 63,
+		6, 6, 18, 18, 42, 18, 104, 110, 140, 12, 3, 42, 63,
 	})
 
 // textsZhHant are the messages without arguments in zh-Hant.
-var textsZhHant = i18n.NewTexts("更新稍後已是最新版本無法檢查更新檢查更新時發生錯誤，請稍後再試。無法安裝更新開啟頁面好這是開發版本，不會自行更新。此版本透過其發佈管道更新，無法在應用程式內更新。",
+var textsZhHant = i18n.NewTexts("更新稍後已是最新版本無法檢查更新檢查更新時發生錯誤，請稍後再試。無法安裝更新若要在應用程式內更新，請安裝 pkexec 並重新啟動應用程式。你也可以從發佈頁面取得更新。若要在應用程式內更新，請啟動 polkit 服務並重新啟動應用程式。你也可以從發佈頁面取得更新。若要在應用程式內更新，請在目前的工作階段中啟動 polkit 驗證代理程式並重新啟動應用程式。你也可以從發佈頁面取得更新。開啟頁面好這是開發版本，不會自行更新。此版本透過其發佈管道更新，無法在應用程式內更新。",
 	[]uint16{
-		6, 6, 18, 18, 48, 18, 12, 3, 42, 72,
+		6, 6, 18, 18, 48, 18, 122, 128, 167, 12, 3, 42, 72,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -581,6 +587,27 @@ func (msgs Messages) InstallErrorMessage(app string, version string) string {
 		}
 	}
 }
+
+// MissingPkexec says "To update in this app, install pkexec and restart the app, or get the update from the release page."
+// in the language the app shows under cx.
+func MissingPkexec(cx *core.Scope) string { return textFor(cx, textMissingPkexec) }
+
+// MissingPkexec is the package's MissingPkexec in the language of msgs.
+func (msgs Messages) MissingPkexec() string { return msgs.text(textMissingPkexec) }
+
+// MissingPolkit says "To update in this app, start the polkit service and restart the app, or get the update from the release page."
+// in the language the app shows under cx.
+func MissingPolkit(cx *core.Scope) string { return textFor(cx, textMissingPolkit) }
+
+// MissingPolkit is the package's MissingPolkit in the language of msgs.
+func (msgs Messages) MissingPolkit() string { return msgs.text(textMissingPolkit) }
+
+// MissingAgent says "To update in this app, start a polkit authentication agent in this session and restart the app, or get the update from the release page."
+// in the language the app shows under cx.
+func MissingAgent(cx *core.Scope) string { return textFor(cx, textMissingAgent) }
+
+// MissingAgent is the package's MissingAgent in the language of msgs.
+func (msgs Messages) MissingAgent() string { return msgs.text(textMissingAgent) }
 
 // OpenPage says "Open Page"
 // in the language the app shows under cx.

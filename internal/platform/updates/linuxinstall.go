@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,9 +33,83 @@ func ResolveLinux(c Config, exe, appImage, sandbox string, decide func(driver.Up
 	if !known {
 		ctx, cancel := context.WithTimeout(context.Background(), linuxProbeTimeout)
 		in = ProbeLinuxOrigin(ctx, exe)
+		if in.Can(driver.UpdateActionPackage) {
+			in.PackageError = linuxPackageError(ctx, controllingTerminal)
+		}
 		cancel()
 	}
 	return c.Decide(in, decide)
+}
+
+// linuxPackageError probes without running pkexec or asking for interaction.
+// A missing optional probe, a timeout or an unfamiliar reply isn't evidence
+// that installing can't work. The actual authorization is always pkexec's.
+func linuxPackageError(ctx context.Context, hasTerminal func() bool) string {
+	if _, err := exec.LookPath("pkexec"); err != nil {
+		return driver.UpdateMissingPkexec
+	}
+	// Like pkexec, name this process and let polkit look up its start time (0).
+	pid, uid := strconv.Itoa(os.Getpid()), strconv.Itoa(os.Getuid())
+	_, stderr, err := query(ctx, "pkcheck", "--action-id", "org.freedesktop.policykit.exec", "--process", pid+",0,"+uid)
+	switch exitCode(err) {
+	case 126, 127:
+		if strings.Contains(stderr, "Error getting authority") || strings.Contains(stderr, "Error checking for authorization") {
+			return driver.UpdateMissingPolkit
+		}
+	case 2:
+		// Without --allow-user-interaction, 2 means a challenge, not
+		// necessarily a missing agent. pkexec can supply its own on a tty.
+		if !hasTerminal() {
+			// --list-temp resolves polkit's own session (including the
+			// user's graphical session for apps started by user units).
+			// An empty list says nothing about agents, but a process with
+			// no session cannot use a session agent.
+			_, stderr, err := query(ctx, "pkcheck", "--list-temp")
+			if exitCode(err) == 1 && strings.Contains(stderr, "Error getting session: No session for pid") {
+				return driver.UpdateMissingAgent
+			}
+		}
+	}
+	return ""
+}
+
+func controllingTerminal() bool {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	tty.Close()
+	return true
+}
+
+// InstallLinuxPackage asks for authorization exactly once. polkit has no
+// read-only query for an agent in an existing session, so a missing agent
+// there is first knowable from pkexec itself. A refusal or a package manager
+// failure must not be mistaken for missing authentication infrastructure.
+func InstallLinuxPackage(path, digest string, size int64) error {
+	args, err := LinuxInstallCommand(path, digest, size)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if errors.Is(err, exec.ErrNotFound) {
+		return errors.New(driver.UpdateMissingPkexec)
+	}
+	if exitCode(err) == 127 {
+		msg := stderr.String()
+		switch {
+		case strings.Contains(msg, "No authentication agent found"),
+			strings.Contains(msg, "Error creating textual authentication agent"),
+			strings.Contains(msg, "Error registering local authentication agent"):
+			return errors.New(driver.UpdateMissingAgent)
+		case strings.Contains(msg, "Error getting authority"):
+			return errors.New(driver.UpdateMissingPolkit)
+		}
+	}
+	return err
 }
 
 // linuxManager is a package manager ProbeLinuxOrigin asks: owner reports the package owning a file, or owned false where none does, and marked whether that package carries the direct-release marker, nil for a manager NSGo builds no packages for.

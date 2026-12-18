@@ -178,7 +178,7 @@ On Linux the app looks at where its copy came from as it starts, and by default 
 | Copy | By default |
 | --- | --- |
 | An AppImage in a folder the user can write | Replaces itself |
-| A `.deb` or Arch package `nsgo build` made for `direct` | Installs the next one through dpkg or pacman |
+| A `.deb` or Arch package `nsgo build` made for `direct` | Installs through apt-get (dpkg if absent) or pacman, or offers the page if authorization is unavailable |
 | An executable nothing installed, or a read-only AppImage | Offers the release's page |
 | Any other package: a distribution's, a PPA's or the AUR's, rpm, Nix, Guix, Homebrew, Flatpak or Snap | Leaves it to its package manager |
 
@@ -194,6 +194,8 @@ updater.Configure(updater.Config{Policy: func(o updater.Origin) updater.Action {
 ```
 
 It returns `ActionPackage`, `ActionReplace`, `ActionPage` or `ActionNone`: install the package, replace the AppImage, offer the page, or leave the copy alone.
+
+`o.Can(updater.ActionPackage)` is false when `o.PackageError` reports `updater.MissingPkexec`, `updater.MissingPolkit` or `updater.MissingAgent`. In that case a package update offers the release page instead. The startup check never prompts. In an existing session, polkit may report a missing authentication agent only when installation requests permission. `updater.Check` then explains how to start one and offers the page.
 
 ### Windows copies
 

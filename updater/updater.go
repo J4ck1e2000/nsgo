@@ -152,6 +152,10 @@ func download(cx *core.Scope, u Update, done func(app *core.Scope, err error)) {
 		done(app, err)
 	}
 	if !u.Restart && (u.Size <= 0 || u.check.Download == "" || !installs(cx)) {
+		if reason := core.UpdaterStatus(cx).Origin.PackageError; reason != "" {
+			finish(cx, errors.New(reason))
+			return
+		}
 		finish(cx, errNoPackage)
 		return
 	}
@@ -187,7 +191,7 @@ func sameUpdate(a, b core.UpdateCheck) bool {
 	return a.Version == b.Version && a.Restart == b.Restart && a.Download == b.Download && a.SHA256 == b.SHA256
 }
 
-// Install installs the update Download readied now, and done hears what failed: on Linux it hands the package to dpkg or pacman, which ask for administrator rights through pkexec, or replaces the AppImage, then restarts into the new version once the app's OnQuitRequest handlers agree; on Windows it replaces a portable executable, or for a copy NSGo's setup installed has the restart run the release's setup quietly, and restarts the same way, and a handler that cancels leaves the setup to run as the app next quits; on macOS it stages the new bundle from the disk image or zip beside the app's and restarts the same way, swapping the bundles as the app quits, even when a handler cancels the restart; on Android it opens the system's package installer, which asks the user and restarts the app itself; an update the platform prepared restarts. done runs under the app's root scope. A failed install keeps the update ready, so the app can try again or offer Release.Page.
+// Install installs the update Download readied now, and done hears what failed: on Linux it hands the package to apt-get, dpkg or pacman through pkexec, or replaces the AppImage, then restarts into the new version once the app's OnQuitRequest handlers agree; on Windows it replaces a portable executable, or for a copy NSGo's setup installed has the restart run the release's setup quietly, and restarts the same way, and a handler that cancels leaves the setup to run as the app next quits; on macOS it stages the new bundle from the disk image or zip beside the app's and restarts the same way, swapping the bundles as the app quits, even when a handler cancels the restart; on Android it opens the system's package installer, which asks the user and restarts the app itself; an update the platform prepared restarts. done runs under the app's root scope. A failed install keeps the update ready, so the app can try again or offer Release.Page.
 func Install(cx *core.Scope, done func(error)) {
 	install(cx, func(_ *core.Scope, err error) {
 		if done != nil {
@@ -311,13 +315,19 @@ func offer(cx *core.Scope, u Update) {
 		}
 		msgs := locales.For(cx)
 		message := msgs.UpdateAvailableMessage(u.App, u.Version, u.Current)
+		label := msgs.Update()
 		if u.Restart && (u.Version == "" || u.Version == u.Current) {
 			message = msgs.UpdateReadyMessage(u.App)
+		} else if !u.Restart && u.Size == 0 {
+			if reason := packageFailure(msgs, core.UpdaterStatus(cx).Origin.PackageError); reason != "" {
+				label = msgs.OpenPage()
+				message += "\n\n" + reason
+			}
 		}
 		cx.ShowAlert(core.AlertConfig{
 			Title:   msgs.UpdateAvailable(u.App),
 			Message: updateMessage(message, u.Releases, notes),
-			Actions: []core.AlertAction{{Label: msgs.Update(), Role: core.AlertDefault},
+			Actions: []core.AlertAction{{Label: label, Role: core.AlertDefault},
 				{Label: msgs.Later(), Role: core.AlertCancel}},
 			Cancelable: true,
 		}, func(index int) {
@@ -368,12 +378,12 @@ func update(cx *core.Scope, u Update) {
 	}
 	download(cx, u, func(app *core.Scope, err error) {
 		if err != nil {
-			showInstallError(app, u)
+			showInstallError(app, u, err)
 			return
 		}
 		install(app, func(app *core.Scope, err error) {
 			if err != nil {
-				showInstallError(app, u)
+				showInstallError(app, u, err)
 			}
 		})
 	})
@@ -498,11 +508,27 @@ func discardCommittedStaged(cx *core.Scope) {
 	}
 }
 
-func showInstallError(app *core.Scope, u Update) {
+func packageFailure(msgs locales.Messages, reason string) string {
+	switch reason {
+	case MissingPkexec:
+		return msgs.MissingPkexec()
+	case MissingPolkit:
+		return msgs.MissingPolkit()
+	case MissingAgent:
+		return msgs.MissingAgent()
+	}
+	return ""
+}
+
+func showInstallError(app *core.Scope, u Update, err error) {
 	msgs := locales.For(app)
+	message := packageFailure(msgs, err.Error())
+	if message == "" {
+		message = msgs.InstallErrorMessage(u.App, u.Version)
+	}
 	app.ShowAlert(core.AlertConfig{
 		Title:   msgs.InstallError(),
-		Message: msgs.InstallErrorMessage(u.App, u.Version),
+		Message: message,
 		Actions: []core.AlertAction{{Label: msgs.OpenPage(), Role: core.AlertDefault},
 			{Label: msgs.Later(), Role: core.AlertCancel}},
 		Cancelable: true,

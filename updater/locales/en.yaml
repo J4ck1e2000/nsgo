@@ -29,6 +29,9 @@ installError:
 installErrorMessage:
   message: "{app} {version} couldn’t be downloaded or installed. You can get it from its page instead."
   description: The alert saying the newer version could not be installed, which names it and offers its page.
+missingPkexec: "To update in this app, install pkexec and restart the app, or get the update from the release page."
+missingPolkit: "To update in this app, start the polkit service and restart the app, or get the update from the release page."
+missingAgent: "To update in this app, start a polkit authentication agent in this session and restart the app, or get the update from the release page."
 openPage:
   message: "Open Page"
   description: The button of the alert saying the newer version could not be installed, which opens its page in a browser.
