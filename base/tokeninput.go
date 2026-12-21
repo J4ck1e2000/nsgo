@@ -247,6 +247,9 @@ type TokenInput struct {
 	OnCaretMove       func(core.CaretEvent)
 	OnPaste           func(core.PasteEvent)
 	PasteBehavior     core.PasteBehavior
+	// OnCompositionChange follows the input method as in core.Input. The
+	// final event comes after the committed edit reaches the draft.
+	OnCompositionChange func(core.Composition)
 	// OnContentSizeChange receives the laid-out size of the text content,
 	// mirroring core.Input.OnContentSizeChange.
 	OnContentSizeChange func(core.Size)
@@ -1883,12 +1886,13 @@ func (e *tokenInput) sinkView() core.Node {
 			}
 		},
 		OnCompositionChange: func(c core.Composition) {
-			if c.Composing {
-				e.setComposing(c.Text)
-				return
+			e.setComposing(c.Text)
+			if !c.Composing {
+				e.flushSink(true)
 			}
-			e.setComposing("")
-			e.flushSink(true)
+			if e.p.OnCompositionChange != nil {
+				e.p.OnCompositionChange(c)
+			}
 		},
 		OnFocus: func() {
 			e.focused.Set(true)

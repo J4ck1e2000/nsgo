@@ -22,6 +22,8 @@ The docs are at <https://nsgo.dev/docs/>; <https://nsgo.dev/llms.txt> lists ever
 
 Bind translated control words with their `…Func` fields to keep focus and input state. Number/code inputs and spinners accept `LabelFunc`; `ui.Select` has `PlaceholderFunc` and, when searchable, `SearchPlaceholderFunc` and `EmptyFunc`. Form rows/sections have title, detail, label and footer functions. A number input’s `Format` follows signals outside editing. [Forms](https://nsgo.dev/docs/forms.md)
 
+When sending a draft during an input method composition, call `Ref.CommitComposition` and wait for `OnCompositionChange` with `Composing: false` before reading or clearing it. Otherwise send immediately. [Forms](https://nsgo.dev/docs/forms.md#sending-a-draft)
+
 ## Create and run
 
 In a terminal, `nsgo` shows starter commands or, beside `nsgo.yaml`, commands for that app. Use `nsgo help` for the full command and extension list.

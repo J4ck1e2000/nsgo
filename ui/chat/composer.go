@@ -16,6 +16,7 @@ import (
 // attachment shows Send so the app can interrupt the run with a new message.
 // A blank draft without attachments shows Stop. Labels are the app's; it
 // clears the draft in OnSend or OnSubmit and owns cancelling in OnStop.
+// Send commits any active input method composition before reading the draft.
 //
 // Plain-text apps bind Draft and OnDraftChange. Apps that place atomic inline
 // chips (files, agents, quotes, mentions) inside the draft bind Tokens and
@@ -134,8 +135,14 @@ func (m Composer) Render(cx *core.Scope) core.Node {
 	if tokenMode {
 		tokenState = base.NewTokenInputState(cx)
 	}
+	ref := m.Ref
+	if ref == nil {
+		ref = new(core.Ref)
+	}
+	var composing, pendingSend bool
+	hasPreedit := core.NewSignal(cx, false)
 	hasContent := func() bool {
-		if is(m.HasAttachments) {
+		if is(m.HasAttachments) || hasPreedit.Get() {
 			return true
 		}
 		if tokenMode {
@@ -152,17 +159,31 @@ func (m Composer) Render(cx *core.Scope) core.Node {
 	running := func() bool { return is(m.Running) }
 	canSend := func() bool { return hasContent() && !is(m.SendDisabled) }
 	send := func() {
-		if (m.OnSend != nil || m.OnSubmit != nil) && core.Untracked(cx, canSend) {
-			if m.OnSubmit != nil {
-				if tokenMode {
-					m.OnSubmit(fromBaseDraft(tokenState.DraftUntracked()))
-				} else {
-					m.OnSubmit(DraftText(core.Untracked(cx, draft)))
-				}
+		if pendingSend || (m.OnSend == nil && m.OnSubmit == nil) || !core.Untracked(cx, canSend) {
+			return
+		}
+		if composing {
+			pendingSend = true
+			ref.CommitComposition()
+			return
+		}
+		if m.OnSubmit != nil {
+			if tokenMode {
+				m.OnSubmit(fromBaseDraft(tokenState.DraftUntracked()))
+			} else {
+				m.OnSubmit(DraftText(core.Untracked(cx, draft)))
 			}
-			if m.OnSend != nil {
-				m.OnSend()
-			}
+		}
+		if m.OnSend != nil {
+			m.OnSend()
+		}
+	}
+	compositionChanged := func(c core.Composition) {
+		composing = c.Composing
+		hasPreedit.Set(strings.TrimSpace(c.Text) != "")
+		if !composing && pendingSend {
+			pendingSend = false
+			send()
 		}
 	}
 	focused, dragging := core.NewSignal(cx, false), core.NewSignal(cx, false)
@@ -251,7 +272,7 @@ func (m Composer) Render(cx *core.Scope) core.Node {
 			Suggest:         suggest,
 			Expanded:        listedFn,
 			AutoFocus:       m.AutoFocus,
-			Ref:             m.Ref,
+			Ref:             ref,
 			OnFocus: func() {
 				focused.Set(true)
 				if m.OnFocus != nil {
@@ -264,6 +285,7 @@ func (m Composer) Render(cx *core.Scope) core.Node {
 					m.OnBlur()
 				}
 			},
+			OnCompositionChange: compositionChanged,
 			OnSelectionChange:   m.OnSelectionChange,
 			OnCaretMove:         m.OnCaretMove,
 			OnPaste:             m.OnPaste,
@@ -280,7 +302,7 @@ func (m Composer) Render(cx *core.Scope) core.Node {
 		}
 		editor = in
 	} else {
-		in := base.Input{Value: draft, OnChange: m.OnDraftChange, Multiline: true, SubmitBehavior: submit, Label: m.Label, Placeholder: m.Placeholder, PlaceholderFunc: m.PlaceholderFunc, TestID: editorID, Suggest: suggest, AutoFocus: m.AutoFocus, Ref: m.Ref,
+		in := base.Input{Value: draft, OnChange: m.OnDraftChange, Multiline: true, SubmitBehavior: submit, Label: m.Label, Placeholder: m.Placeholder, PlaceholderFunc: m.PlaceholderFunc, TestID: editorID, Suggest: suggest, AutoFocus: m.AutoFocus, Ref: ref,
 			OnSubmit:      func(string) { send() },
 			OnPaste:       m.OnPaste,
 			PasteBehavior: m.PasteBehavior,
@@ -296,6 +318,7 @@ func (m Composer) Render(cx *core.Scope) core.Node {
 					m.OnBlur()
 				}
 			},
+			OnCompositionChange: compositionChanged,
 			OnSelectionChange:   m.OnSelectionChange,
 			OnCaretMove:         m.OnCaretMove,
 			OnContentSizeChange: func(s core.Size) { height.Set(min(10*chatEditorLine, max(chatEditorLine, s.Height))) },

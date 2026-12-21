@@ -379,6 +379,47 @@ func TestComposer(t *testing.T) {
 	})
 }
 
+func TestComposerSendsComposedWord(t *testing.T) {
+	var sent []string
+	app := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		draft := core.NewSignal(cx, "")
+		return Composer{
+			Draft: draft.Get, OnDraftChange: draft.Set, SendLabel: "Send",
+			OnSend: func() {
+				sent = append(sent, draft.GetUntracked())
+				draft.Set("")
+			},
+		}
+	})
+	app.Focus("id:composer")
+	app.Compose("id:composer", "你")
+	app.Press("role:button Send")
+	app.Type("id:composer", "a")
+	app.Compose("id:composer", "好")
+	app.Press("role:button Send")
+	if !slices.Equal(sent, []string{"你", "a好"}) {
+		t.Fatalf("sent %q, want the complete drafts once each", sent)
+	}
+	if v := app.Find("id:composer"); v.Text != "" || v.Composing != "" {
+		t.Fatalf("after sending: text %q, composing %q", v.Text, v.Composing)
+	}
+}
+
+func TestComposerSendsComposedWordAfterToken(t *testing.T) {
+	app, s := startTokenComposer(t, desktopEnv)
+	app.Type("id:composer", "@ma")
+	app.Key("enter")
+	app.Compose("id:composer", "对比")
+	app.Press("role:button Send")
+	want := Draft{Runs: []Run{TokenRun(Token{ID: "f-main", Label: "main.go", Kind: "file"}), TextRun("对比")}}
+	if len(s.submitted) != 1 || !s.submitted[0].Equal(want) || s.sends != 1 {
+		t.Fatalf("submitted %+v, sends %d, want %+v once", s.submitted, s.sends, want)
+	}
+	if !s.draft.GetUntracked().Empty() || app.Find("id:composer").Text != "" {
+		t.Fatal("the committed text returned after clearing the draft")
+	}
+}
+
 func TestComposerSendsAttachmentsWithoutDraft(t *testing.T) {
 	var attached, running, disabled *core.Signal[bool]
 	sends := 0
