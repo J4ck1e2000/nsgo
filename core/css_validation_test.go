@@ -406,3 +406,71 @@ func TestLayoutDropsNegativeAndNonFiniteSizesAndFactors(t *testing.T) {
 		t.Errorf("neg-inset origin = %+v, want {-5 -3}", got)
 	}
 }
+
+func TestLayoutDropsNonFiniteMarginAndPadding(t *testing.T) {
+	inf := Points(math.Inf(1))
+	for _, bad := range []Points{Auto, inf, -inf} {
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return View{Style: Style{AlignItems: AlignStart, Width: Pt(200), Height: Pt(300)}, Children: []Node{
+				View{TestID: "margin", Style: Style{Margin: All(bad), Width: Pt(40), Height: Pt(20)}},
+				View{TestID: "padding", Style: Style{Padding: All(bad)},
+					Children: []Node{View{Style: Style{Width: Pt(40), Height: Pt(20)}}}},
+				View{TestID: "percent", Style: Style{Margin: All(bad), MarginPercent: SidesHorizontal | SidesVertical, Padding: All(bad), PaddingPercent: SidesHorizontal | SidesVertical},
+					Children: []Node{View{Style: Style{Width: Pt(40), Height: Pt(20)}}}},
+				// The other sides keep theirs.
+				View{TestID: "one-side", Style: Style{Margin: Edges{Top: bad, Left: 7}, Padding: Edges{Top: bad, Left: 5}},
+					Children: []Node{View{Style: Style{Width: Pt(40), Height: Pt(20)}}}},
+				View{TestID: "last", Style: Style{Width: Pt(40), Height: Pt(20)}},
+			}}
+		})
+		h.commit()
+		for id, want := range map[string]Bounds{
+			"margin":   {Origin: Point{Y: 0}, Size: Size{Width: 40, Height: 20}},
+			"padding":  {Origin: Point{Y: 20}, Size: Size{Width: 40, Height: 20}},
+			"percent":  {Origin: Point{Y: 40}, Size: Size{Width: 40, Height: 20}},
+			"one-side": {Origin: Point{X: 7, Y: 60}, Size: Size{Width: 45, Height: 20}},
+			"last":     {Origin: Point{Y: 80}, Size: Size{Width: 40, Height: 20}},
+		} {
+			if got := h.find(id).frame; got != want {
+				t.Errorf("%v: %s frame = %+v, want %+v", bad, id, got, want)
+			}
+		}
+	}
+}
+
+func TestLayoutKeepsNegativeMarginAndDropsNegativePadding(t *testing.T) {
+	h := newHost(t, Size{Width: 200, Height: 100}, func(cx *Scope) Node {
+		return View{Style: Style{AlignItems: AlignStart, Width: Pt(200), Height: Pt(100)}, Children: []Node{
+			View{TestID: "margin", Style: Style{Margin: Edges{Top: -3, Left: -5}, Width: Pt(40), Height: Pt(20)}},
+			View{TestID: "padding", Style: Style{Padding: All(-4)},
+				Children: []Node{View{TestID: "content", Style: Style{Width: Pt(40), Height: Pt(20)}}}},
+		}}
+	})
+	h.commit()
+	if got := h.find("margin").frame.Origin; got != (Point{X: -5, Y: -3}) {
+		t.Errorf("negative margin origin = %+v, want {-5 -3}", got)
+	}
+	if got := h.find("padding").frame; got != (Bounds{Origin: Point{Y: 17}, Size: Size{Width: 40, Height: 20}}) {
+		t.Errorf("negative padding frame = %+v, want {{0 17} {40 20}}", got)
+	}
+	if got := h.find("content").frame.Origin; got != (Point{}) {
+		t.Errorf("content under negative padding at %+v, want {0 0}", got)
+	}
+}
+
+func TestScreenPaddingUnderHeaderDropsInvalid(t *testing.T) {
+	inf := Points(math.Inf(1))
+	// The header covers 84 points: its bar and the status bar.
+	for _, test := range []struct{ padding, want Points }{{Auto, 84}, {inf, 84}, {-inf, 84}, {6, 90}, {-4, 84}} {
+		h := newPhone(t, phone, func(cx *Scope) Node {
+			return Stack{Style: Style{FlexGrow: 1}, Children: []Node{
+				Screen{Title: "Home", Style: Style{Padding: Edges{Top: test.padding}},
+					Children: []Node{View{TestID: "content", Style: Style{Height: Pt(20)}}}},
+			}}
+		})
+		h.commit()
+		if got := h.find("content").frame.Origin.Y; got != test.want {
+			t.Errorf("top padding %v: content at %v, want %v", test.padding, got, test.want)
+		}
+	}
+}

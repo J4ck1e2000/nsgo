@@ -64,6 +64,8 @@ type Style struct {
 	// node first in the tree.
 	ZIndex int
 
+	// Margin is the space around the node; its sides may be negative. Auto is
+	// not a margin value and lays out as 0: AutoMargin makes a side auto.
 	Margin Edges
 	// AutoMargin makes the margins on those sides auto: they take the free
 	// space, centering a node between two of them.

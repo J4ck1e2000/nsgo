@@ -379,7 +379,7 @@ func (n *node) layoutStyle() layout.Style {
 		// Its insets are where it sticks, not offsets.
 		l.Inset = layout.Rect[layout.Length]{}
 	}
-	l.Margin = edgesLayout(s.Margin, s.MarginPercent)
+	l.Margin = edgesLayout(s.Margin, s.MarginPercent, true)
 	for _, side := range [...]struct {
 		bit Sides
 		dst *layout.Length
@@ -388,12 +388,12 @@ func (n *node) layoutStyle() layout.Style {
 			*side.dst = layout.Auto
 		}
 	}
-	l.Padding = edgesLayout(s.Padding, s.PaddingPercent)
+	l.Padding = edgesLayout(s.Padding, s.PaddingPercent, false)
 	if sc := n.screen; sc != nil && sc.pad > 0 {
 		// The content goes below the system header.
-		l.Padding.Top = layout.Px(float32(s.Padding.Top + sc.pad))
+		l.Padding.Top = layout.Px(float32(validEdge(s.Padding.Top, false) + sc.pad))
 	}
-	l.Border = edgesLayout(s.borders(), 0)
+	l.Border = edgesLayout(s.borders(), 0, false)
 	rowGap, colGap := s.Gap, s.Gap
 	if s.RowGap != 0 {
 		rowGap = s.RowGap
@@ -603,8 +603,19 @@ func lengthMinLayout(l Length) layout.Length {
 	return layout.Px(0)
 }
 
-func edgesLayout(e Edges, percent Sides) layout.Rect[layout.Length] {
+// validEdge is a side of a margin, padding or border, or 0 for one CSS drops:
+// a non-finite one, such as Auto, or a negative one unless negative allows it,
+// as margins do.
+func validEdge(p Points, negative bool) Points {
+	if !isFinite32(float32(p)) || p < 0 && !negative {
+		return 0
+	}
+	return p
+}
+
+func edgesLayout(e Edges, percent Sides, negative bool) layout.Rect[layout.Length] {
 	length := func(p Points, side Sides) layout.Length {
+		p = validEdge(p, negative)
 		if percent&side != 0 {
 			return layout.Percent(float32(p) / 100)
 		}
