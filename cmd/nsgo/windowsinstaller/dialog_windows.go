@@ -116,8 +116,8 @@ func installationFolder(folder, name string) string {
 	}
 	return filepath.Join(folder, name)
 }
-func confirmInstall(m Manifest, dir string, w dialogWords) (string, bool, bool, error) {
-	d := dialog(m.Name, w.Install+" "+m.Name, dir, w)
+func confirmInstall(shown Manifest, folderName, dir string, w dialogWords) (string, bool, bool, error) {
+	d := dialog(shown.Name, w.Install+" "+shown.Name, dir, w)
 	d.button(2, w.Cancel)
 	d.string(92, w.Desktop)
 	d.button(100, w.Install)
@@ -126,7 +126,7 @@ func confirmInstall(m Manifest, dir string, w dialogWords) (string, bool, bool, 
 	d.callback(func(hwnd uintptr, notification uint32, wparam, lparam, data uintptr) uintptr {
 		if notification == 2 && wparam == 101 {
 			if selected := chooseDirectory(hwnd, dir, w.Browse); selected != "" {
-				dir = installationFolder(selected, m.Name)
+				dir = installationFolder(selected, folderName)
 				p := wide(dir)
 				d.keep(p)
 				user32.NewProc("SendMessageW").Call(hwnd, 1024+108, 0, ptr(p))

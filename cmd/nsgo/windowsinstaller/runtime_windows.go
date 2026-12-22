@@ -156,7 +156,7 @@ func Run(m Manifest) int {
 		desktop := false
 		if !o.silent {
 			var ok bool
-			dir, desktop, ok, err = confirmInstall(shown, dir, w)
+			dir, desktop, ok, err = confirmInstall(shown, m.Name, dir, w)
 			if err != nil {
 				return err
 			}
