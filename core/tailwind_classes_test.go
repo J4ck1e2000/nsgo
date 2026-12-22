@@ -1139,3 +1139,34 @@ func TestBackgroundClipClasses(t *testing.T) {
 		t.Error("a plain transparent text has effects")
 	}
 }
+
+func TestTokenSizedUtilities(t *testing.T) {
+	th := DefaultTheme().Clone()
+	th.Tokens = map[string]string{
+		"sidebar-width": "280px",
+		"gutter":        "calc(var(--sidebar-width) / 4)",
+	}
+	env := twEnv()
+	env.theme = th
+	env.palette = &th.Light
+	s := styled(t, "w-(--sidebar-width) h-(--gutter) min-w-(--gutter) max-w-(--sidebar-width) basis-(--gutter)", env)
+	want(t, "w-(--sidebar-width)", s.Width, Pt(280))
+	want(t, "h-(--gutter)", s.Height, Pt(70))
+	want(t, "min-w-(--gutter)", s.MinWidth, Pt(70))
+	want(t, "max-w-(--sidebar-width)", s.MaxWidth, Pt(280))
+	want(t, "basis-(--gutter)", s.FlexBasis, Pt(70))
+	square := styled(t, "size-(--radius)", env)
+	want(t, "size-(--radius) width", square.Width, Pt(th.Radius))
+	want(t, "size-(--radius) height", square.Height, Pt(th.Radius))
+	if got := UnknownClasses("w-(--sidebar-width) h-(--gutter) size-(--radius) min-w-(--sidebar-width)"); len(got) != 0 {
+		t.Errorf("token size classes reported unknown: %q", got)
+	}
+	for _, cl := range []string{"w-(--sidebar-width)", "h-(--gutter)", "size-(--radius)"} {
+		if l := defaultTailwindTheme().parseFor(cl, th, hostColors{}); !l.env {
+			t.Errorf("%q should resolve its token in the environment", cl)
+		}
+	}
+	// A token missing from the theme resolves to no size instead of a value.
+	missing := styled(t, "w-(--missing-width)", env)
+	want(t, "w-(--missing-width)", missing.Width, Length{})
+}

@@ -1132,6 +1132,13 @@ func (t *tailwindTheme) sizeDecl(v string, axis byte, set func(s *Style, l Lengt
 	case "svh", "lvh", "dvh":
 		return func(s *Style, _ *classProps, env *classEnv) { set(s, Pt(env.window.Height)) }, true
 	}
+	if name, ok := token(v); ok {
+		return func(s *Style, _ *classProps, env *classEnv) {
+			if p, ok := t.tokenLength(env, name); ok && p >= 0 {
+				set(s, Pt(p))
+			}
+		}, true
+	}
 	l, ok := t.size(v, false)
 	if !ok {
 		return nil, false
