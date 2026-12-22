@@ -1434,12 +1434,13 @@ func (s *Style) viewStyleWithPalette(size Size, color Color, rtl bool, pal drive
 		}
 		return c
 	}
+	borderWidth := validEdge(s.BorderWidth, false)
 	v := driver.ViewStyle{
 		Background:        driver.ResolveColor(s.Background, color, pal),
 		CornerRadius:      s.CornerRadius,
 		ContinuousCorners: s.BorderCurve == BorderCurveContinuous,
-		BorderWidth:       s.BorderWidth,
-		BorderColor:       border(s.BorderColor, s.BorderWidth),
+		BorderWidth:       borderWidth,
+		BorderColor:       border(s.BorderColor, borderWidth),
 		Opacity:           s.Opacity.Value(),
 		Clip:              s.clips(),
 		ShadowColor:       driver.ResolveColor(s.ShadowColor, color, pal),

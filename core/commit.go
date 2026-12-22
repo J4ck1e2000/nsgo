@@ -1071,7 +1071,7 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, fo
 						at.Attachments = append(at.Attachments, driver.TextAttachment{Offset: b.Len(), Size: Size{Width: width}, Spacer: true})
 						b.WriteRune(driver.AttachmentRune)
 					}
-					left, right := sp.style.Padding.Left, sp.style.Padding.Right
+					left, right := validEdge(sp.style.Padding.Left, false), validEdge(sp.style.Padding.Right, false)
 					if ts.RTL {
 						left, right = right, left
 					}

@@ -474,3 +474,60 @@ func TestScreenPaddingUnderHeaderDropsInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectMarginAndPaddingReadsDropInvalid(t *testing.T) {
+	inf := Points(math.Inf(1))
+	for _, bad := range []Points{Auto, inf, -inf} {
+		// List rows read Padding and borders directly.
+		h := newHost(t, Size{Width: 200, Height: 120}, func(cx *Scope) Node {
+			return List{
+				TestID:        "list",
+				Style:         Style{Width: Pt(200), Height: Pt(120), Padding: Edges{Top: bad, Left: 6}, Borders: All(bad)},
+				Count:         func() int { return 1 },
+				EstimatedSize: 30,
+				Row: func(cx *Scope, r ListRow) Node {
+					return View{TestID: "row0", Style: Style{Height: Pt(30)}}
+				},
+			}
+		})
+		h.commit()
+		row := h.find("row0")
+		if got := row.parent.frame; got != (Bounds{Origin: Point{X: 6, Y: 0}, Size: Size{Width: 194, Height: 30}}) {
+			t.Errorf("%v: list row0 cell frame = %+v, want {{6 0} {194 30}}", bad, got)
+		}
+		if got := row.frame; got != (Bounds{Origin: Point{X: 0, Y: 0}, Size: Size{Width: 194, Height: 30}}) {
+			t.Errorf("%v: list row0 frame = %+v, want {{0 0} {194 30}}", bad, got)
+		}
+
+		// Follower reads Margin directly.
+		fh := newHost(t, Size{Width: 200, Height: 100}, func(cx *Scope) Node {
+			target := new(Ref)
+			return View{Style: Style{Direction: Row, Width: Pt(200), Height: Pt(40)}, Children: []Node{
+				View{Ref: target, Style: Style{Width: Pt(60), Height: Pt(40)}},
+				View{
+					TestID: "follower",
+					Follow: func() *Ref { return target },
+					Style:  Style{Position: Absolute, Bottom: Pt(0), Height: Pt(4), Margin: Edges{Left: bad, Right: 8}},
+				},
+			}}
+		})
+		fh.commit()
+		if got := fh.find("follower").frame; got != (Bounds{Origin: Point{X: 0, Y: 36}, Size: Size{Width: 52, Height: 4}}) {
+			t.Errorf("%v: follower frame = %+v, want {{0 36} {52 4}}", bad, got)
+		}
+
+		// Text span reads Padding.Left/Right directly for spacer attachments.
+		th := newHost(t, Size{Width: 200, Height: 100}, func(cx *Scope) Node {
+			return View{Style: Style{FontSize: 12}, Children: []Node{
+				Text{TestID: "text", Spans: []Span{
+					{Content: "hi", Style: Style{Padding: Edges{Left: bad, Right: 4}}},
+				}},
+			}}
+		})
+		th.commit()
+		atts := th.find("text").text.text.Attachments
+		if len(atts) != 1 || atts[0].Size.Width != 4 {
+			t.Errorf("%v: text span attachments = %+v, want 1 spacer of width 4", bad, atts)
+		}
+	}
+}

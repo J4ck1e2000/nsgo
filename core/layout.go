@@ -36,9 +36,9 @@ func (s *Style) borders() Edges {
 		return Edges{}
 	}
 	if s.Borders != (Edges{}) {
-		return s.Borders
+		return validEdges(s.Borders, false)
 	}
-	return All(s.BorderWidth)
+	return All(validEdge(s.BorderWidth, false))
 }
 
 // The layout.Node methods.
@@ -611,6 +611,15 @@ func validEdge(p Points, negative bool) Points {
 		return 0
 	}
 	return p
+}
+
+func validEdges(e Edges, negative bool) Edges {
+	return Edges{
+		Top:    validEdge(e.Top, negative),
+		Right:  validEdge(e.Right, negative),
+		Bottom: validEdge(e.Bottom, negative),
+		Left:   validEdge(e.Left, negative),
+	}
 }
 
 func edgesLayout(e Edges, percent Sides, negative bool) layout.Rect[layout.Length] {
