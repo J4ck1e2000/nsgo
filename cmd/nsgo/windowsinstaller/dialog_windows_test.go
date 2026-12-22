@@ -7,6 +7,7 @@ func TestInstallationFolderAppendsTheAppFolder(t *testing.T) {
 		{`D:\Software`, `D:\Software\EcoPaste`},
 		{`D:\Software\`, `D:\Software\EcoPaste`},
 		{`D:\Software\EcoPaste`, `D:\Software\EcoPaste`},
+		{`D:\Software\EcoPaste\`, `D:\Software\EcoPaste\`},
 		{`d:\software\ecopaste`, `d:\software\ecopaste`},
 		{`D:\`, `D:\EcoPaste`},
 	} {
