@@ -12,7 +12,8 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-func TestWindowlessOffscreenShader(t *testing.T) {
+func TestWindowlessShaderOffscreen(t *testing.T) {
+	requireWindowlessHost(t)
 	inner, err := core.CompileShader(`package main
 func Fragment(dst vec4, pos vec2) vec4 { return image0At(pos).grba }
 `)
@@ -58,7 +59,8 @@ func Fragment(dst vec4, pos vec2) vec4 { return image0At(pos).brga }
 	wg.Wait()
 }
 
-func TestWindowlessOffscreenMeshCycle(t *testing.T) {
+func TestWindowlessShaderOffscreenMeshCycle(t *testing.T) {
+	requireWindowlessHost(t)
 	size := core.Size{Width: 4, Height: 4}
 	d := &core.Drawing{}
 	off := &driver.OffscreenCanvas{ID: 1, Version: 1, Size: size, Scale: 1, Drawing: d}
