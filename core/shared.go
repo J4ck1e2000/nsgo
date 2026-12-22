@@ -1311,6 +1311,7 @@ const (
 	DecorationDotted = driver.DecorationDotted
 	DecorationDashed = driver.DecorationDashed
 	DecorationWavy   = driver.DecorationWavy
+	DecorationZigzag = driver.DecorationZigzag
 )
 
 const (

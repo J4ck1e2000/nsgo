@@ -792,7 +792,18 @@ func whiteSpace(oneLine bool) string {
 }
 
 // fontStyle is the CSS of a resolved text style.
+// fontStyle returns the CSS of t, including SVG zigzag background layers when
+// t uses DecorationZigzag.
 func fontStyle(t driver.TextStyle) map[string]string {
+	css := fontStyleBase(t)
+	webstyle.ApplyZigzagDecoration(css, t)
+	return css
+}
+
+// fontStyleBase returns the CSS of t without applying DecorationZigzag's
+// repeating SVG background layers, so callers can compose them after
+// spanBackground or move paragraph-level zigzags onto inline wrapper spans.
+func fontStyleBase(t driver.TextStyle) map[string]string {
 	family := cssFamily(t.Font.Family)
 	italic := "normal"
 	if t.Font.Italic {
@@ -819,7 +830,7 @@ func fontStyle(t driver.TextStyle) map[string]string {
 		lines = append(lines, "line-through")
 	}
 	decoration := "none"
-	if len(lines) > 0 {
+	if len(lines) > 0 && !webstyle.HasZigzagDecoration(t) {
 		decoration = strings.Join(lines, " ")
 	}
 	decorationColor := "currentcolor"
@@ -927,6 +938,10 @@ type span struct {
 	cursor      driver.Cursor
 	// hidden marks a hidden span's element with data-hidden, which copySelection leaves out as the browser's copy does.
 	hidden bool
+	// synthetic marks an inline wrapper span created solely to repeat
+	// paragraph-level DecorationZigzag across wrapped lines without
+	// participating in app span hit-testing.
+	synthetic bool
 }
 
 // preparedText is text styled for the browser to lay out.
@@ -1087,6 +1102,11 @@ func (l *textLayout) Attachment(i int) (driver.Bounds, bool) {
 func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 	ps := s.paragraphStyle(t)
 	style, drawn := ps.style, ps.drawn
+	var paraZigzag map[string]string
+	if webstyle.HasZigzagDecoration(t.Style) {
+		paraZigzag = map[string]string{}
+		webstyle.ApplyZigzagDecoration(paraZigzag, t.Style)
+	}
 	var spans []span
 	at := 0
 	for _, sp := range t.Spans {
@@ -1094,13 +1114,17 @@ func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 		if start >= end {
 			continue
 		}
+		if paraZigzag != nil && start > at {
+			spans = append(spans, span{start: at, end: start, style: paraZigzag, language: t.Style.Font.Language, synthetic: true})
+		}
 		// Alignment is the paragraph's.
-		css := fontStyle(sp.Style)
+		css := fontStyleBase(sp.Style)
 		delete(css, "text-align")
 		delete(css, "text-indent")
 		if sp.Background.Color != 0 {
 			spanBackground(css, sp.Background)
 		}
+		webstyle.ApplyZigzagDecoration(css, sp.Style)
 		if sp.Hidden {
 			// In place, as the browser hides an inline box: out of copies
 			// and screen readers too.
@@ -1108,6 +1132,9 @@ func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 		}
 		spans = append(spans, span{start: start, end: end, style: css, language: sp.Style.Font.Language, link: sp.Link, contextMenu: sp.ContextMenu, cursor: sp.Cursor, hidden: sp.Hidden})
 		at = end
+	}
+	if paraZigzag != nil && at < len(t.Text) {
+		spans = append(spans, span{start: at, end: len(t.Text), style: paraZigzag, language: t.Style.Font.Language, synthetic: true})
 	}
 	var copies []string
 	var copyItems []*driver.ClipboardItem
@@ -1212,7 +1239,7 @@ func (s *surface) paragraphStyle(t *driver.AttributedText) *paragraphStyle {
 	if ps, ok := s.paragraphs[key]; ok {
 		return ps
 	}
-	style := fontStyle(t.Style)
+	style := fontStyleBase(t.Style)
 	// Every property is set, so the measuring element keeps none of the
 	// last text's.
 	style["display"], style["-webkit-box-orient"], style["-webkit-line-clamp"], style["overflow"] =
@@ -1393,7 +1420,9 @@ func (r *richText) fill(s *surface, el js.Value, interactive bool, held *spanCla
 			e.Call("setAttribute", "lang", sp.language)
 		}
 		r.appendText(doc, e, sp.start, sp.end)
-		e.Call("setAttribute", "data-start", sp.start)
+		if !sp.synthetic {
+			e.Call("setAttribute", "data-start", sp.start)
+		}
 		if sp.hidden {
 			e.Call("setAttribute", "data-hidden", "")
 		}
