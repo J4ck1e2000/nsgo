@@ -3898,6 +3898,7 @@ func (s *surface) listen() {
 				s.keyMatcher.Reset()
 			} else {
 				s.shortcut(e)
+				s.notifyKeyScroll(e)
 			}
 		}
 	})
