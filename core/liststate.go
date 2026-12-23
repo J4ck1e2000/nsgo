@@ -373,6 +373,7 @@ func (s *listState) splice(at, removed, inserted int, kept map[int]int) {
 	if removed != 0 || at != s.count {
 		s.hasPrefetched = false
 	}
+	replaced := s.endAligned && removed == s.count && len(kept) == 0 && inserted > 0
 	s.pin = nil
 	s.spliceRow = 0
 	// The first visible item and where it is in the viewport. An inverted
@@ -380,7 +381,7 @@ func (s *listState) splice(at, removed, inserted int, kept map[int]int) {
 	// from the end instead, so what arrives there shows. In its parent's
 	// viewport, only while the list's start is scrolled past.
 	anchor, fromTop, anchored := 0, Points(0), false
-	if s.keepsVisibleRows() && s.count > 0 && s.viewport > 0 && (!s.parent || s.offset > 0) {
+	if !replaced && s.keepsVisibleRows() && s.count > 0 && s.viewport > 0 && (!s.parent || s.offset > 0) {
 		top := s.naturalOffset()
 		row := s.rows.find(max(top-s.blocks().body, 0))
 		anchor = min(row*s.columns, s.count-1)
@@ -398,6 +399,10 @@ func (s *listState) splice(at, removed, inserted int, kept map[int]int) {
 	s.sizes = slices.Replace(s.sizes, at, at+removed, fresh...)
 	s.count = s.count - removed + inserted
 	s.rebuild()
+	if replaced {
+		// A new dataset starts at the end, as when the list opened.
+		s.pin = &listPin{end: true}
+	}
 	moved, stays := anchor-removed+inserted, anchor >= at+removed
 	if to, ok := kept[anchor]; ok {
 		moved, stays = to, true

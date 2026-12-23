@@ -116,3 +116,51 @@ func TestListAlignedToItsEndShrinksAndFollowsAgain(t *testing.T) {
 		t.Errorf("back at the end, a new row ends at %v", b)
 	}
 }
+
+// A keyed end-aligned list rests at the end of a new dataset whose keys
+// share none with the old one.
+func TestListAlignedToItsEndOnNewKeys(t *testing.T) {
+	rows := func(prefix string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("%s-%d", prefix, i)
+		}
+		return out
+	}
+	var items *core.Signal[[]string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		items = core.NewSignalFunc(cx, rows("a", 30), nil)
+		return core.List{
+			TestID:        "list",
+			Alignment:     core.ListAlignEnd,
+			Style:         core.Style{Height: core.Pt(400)},
+			Count:         func() int { return len(items.Get()) },
+			Key:           func(i int) any { return items.Get()[i] },
+			EstimatedSize: 80,
+			Row: func(cx *core.Scope, r core.ListRow) core.Node {
+				return core.View{
+					Style:    core.Style{Height: core.Pt(80)},
+					Children: []core.Node{core.Text{ContentFunc: func() string { return items.Get()[r.Index()] }}},
+				}
+			},
+		}
+	}, nsgotest.Offscreen(), nsgotest.Size(300, 400))
+	if y := app.Find("id:list").Offset.Y; y != 2000 {
+		t.Fatalf("initial offset %v, want the end 2000", y)
+	}
+	app.ScrollTo("id:list", core.Point{Y: 200})
+	app.Settle()
+	if y := app.Find("id:list").Offset.Y; y != 200 {
+		t.Fatalf("scrolled offset %v, want 200", y)
+	}
+	items.Set(rows("b", 30))
+	app.Settle()
+	if y := app.Find("id:list").Offset.Y; y != 2000 {
+		t.Errorf("new dataset offset %v, want the end 2000", y)
+	}
+	items.Set(rows("c", 40))
+	app.Settle()
+	if y := app.Find("id:list").Offset.Y; y != 2800 {
+		t.Errorf("larger new dataset offset %v, want the end 2800", y)
+	}
+}
