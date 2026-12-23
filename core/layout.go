@@ -122,7 +122,7 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 		if !width.IsAuto() {
 			width = max(width, 0)
 		}
-		if n.text.prepared != nil {
+		if n.text.resolved {
 			m = n.text.size(width)
 		}
 		m = Size{Width: ceil(m.Width, n.text.ratio), Height: ceil(m.Height, n.text.ratio)}
@@ -895,6 +895,7 @@ func (t *Tree) syncContent(n *node) bool {
 		}
 		if end := Points(l.ScrollableOverflow.Bottom); c != n.scroll.content || end != n.scroll.contentEnd {
 			n.scroll.content, n.scroll.contentEnd = c, end
+			t.invalidatePageOrigins()
 			t.mark(n)
 			return true
 		}
@@ -952,6 +953,7 @@ func (t *Tree) setFrame(n *node, f Bounds) bool {
 		return false
 	}
 	n.frame = f
+	t.invalidatePageOrigins()
 	t.framesMoved = true
 	t.mark(n)
 	return true
