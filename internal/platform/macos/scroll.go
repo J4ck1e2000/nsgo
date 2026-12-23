@@ -1063,10 +1063,23 @@ func (v *view) canScroll(dx, dy driver.Points) bool {
 }
 
 // canBounce reports whether a trackpad gesture by (dx, dy) may stretch
-// the view past its edge: it scrolls, bounces and lies along the gesture.
+// the view past its edge: it scrolls, bounces and overflows along the
+// gesture's axis, or pulls down a refreshable vertical view past its top.
 func (v *view) canBounce(dx, dy driver.Points) bool {
 	b := &v.sc.config.Behavior
-	return !b.NoScroll && !b.NoBounces && v.along(abs(dx) > abs(dy))
+	horizontal := abs(dx) > abs(dy)
+	if b.NoScroll || b.NoBounces || !v.along(horizontal) {
+		return false
+	}
+	if v.zooms() {
+		lo, hi := v.axisLimits(horizontal, v.sc.zoom)
+		return hi > lo
+	}
+	if v.sc.config.Refreshable && !v.sc.config.Horizontal && dy < 0 {
+		return true
+	}
+	lo, hi := v.limits()
+	return hi > lo
 }
 
 // along reports whether the view scrolls along the horizontal axis or
