@@ -197,6 +197,8 @@ func getKeywords() map[string]func(s *Style) {
 			"scale-none":            func(s *Style) { s.Transform.Scale, s.Transform.ScaleX, s.Transform.ScaleY = 0, 0, 0 },
 			"rotate-none":           func(s *Style) { s.Transform.Rotate = 0 },
 			"perspective-none":      func(s *Style) { s.Perspective = 0 },
+			"bg-clip-text":          func(s *Style) { s.BackgroundClip = BackgroundClipText },
+			"bg-clip-border":        func(s *Style) { s.BackgroundClip = BackgroundClipBorderBox },
 			"justify-items-normal":  func(s *Style) { s.JustifyItems = 0 },
 			"self-auto":             func(s *Style) { s.AlignSelf = 0 },
 			"justify-self-auto":     func(s *Style) { s.JustifySelf = 0 },

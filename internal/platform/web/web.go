@@ -2618,6 +2618,12 @@ func viewCSS(c *cssText, vs *driver.ViewStyle, size driver.Size, kind driver.Vie
 	c.add("opacity", webstyle.Opacity(vs.Opacity))
 	c.add("transform", webstyle.Transform(vs.Transform))
 	c.add("transition", webstyle.Transition(webstyle.ViewTransition(vs)))
+	if e := vs.Effects; e != nil && e.BackgroundClipText {
+		// The background color and gradients fill only the glyphs, so a
+		// transparent text color shows the gradient.
+		c.add("background-clip", "text")
+		c.add("-webkit-background-clip", "text")
+	}
 	decorCSS(c, vs, size, glassActive, dark)
 	border, colors := driver.All(vs.BorderWidth), driver.AllColors(vs.BorderColor)
 	if vs.Borders != (driver.Edges{}) {

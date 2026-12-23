@@ -283,6 +283,9 @@ type Effects struct {
 	// Gradients are drawn over the background, under the border, the
 	// first on top.
 	Gradients []GradientPaint
+	// BackgroundClipText draws the background color and gradients only
+	// in the glyphs of the view's text.
+	BackgroundClipText bool
 	// Filters change what the view and its children draw, in order.
 	Filters []Filter
 	// BackdropFilters change what is behind the view, under its
@@ -298,7 +301,7 @@ type Effects struct {
 
 // Empty reports whether e has nothing to draw.
 func (e *Effects) Empty() bool {
-	return e == nil || len(e.Shadows) == 0 && len(e.Gradients) == 0 && len(e.Filters) == 0 &&
+	return e == nil || len(e.Shadows) == 0 && len(e.Gradients) == 0 && !e.BackgroundClipText && len(e.Filters) == 0 &&
 		len(e.BackdropFilters) == 0 && e.Mask == nil && e.ClipPath == nil
 }
 
@@ -310,7 +313,7 @@ func (e *Effects) Equal(o *Effects) bool {
 	if e.Empty() || o.Empty() {
 		return e.Empty() && o.Empty()
 	}
-	return slices.EqualFunc(e.Shadows, o.Shadows, BoxShadow.Equal) &&
+	return e.BackgroundClipText == o.BackgroundClipText && slices.EqualFunc(e.Shadows, o.Shadows, BoxShadow.Equal) &&
 		slices.EqualFunc(e.Filters, o.Filters, Filter.Equal) &&
 		slices.EqualFunc(e.BackdropFilters, o.BackdropFilters, Filter.Equal) && e.Mask.Equal(o.Mask) &&
 		e.ClipPath.Equal(o.ClipPath) &&

@@ -277,7 +277,7 @@ func sameStyle(a, b *Style) bool {
 		a.WhiteSpace != b.WhiteSpace || a.UserSelect != b.UserSelect ||
 		a.NumberOfLines != b.NumberOfLines || a.TextOverflow != b.TextOverflow ||
 		a.PointerEvents != b.PointerEvents || a.ObjectFit != b.ObjectFit || a.WritingDirection != b.WritingDirection ||
-		a.Group != b.Group {
+		a.BackgroundClip != b.BackgroundClip || a.Group != b.Group {
 		return false
 	}
 	if (a.Gradients == nil) != (b.Gradients == nil) || !slices.EqualFunc(a.Gradients, b.Gradients, gradientEqual) ||
@@ -489,6 +489,7 @@ func writeStyleHash(h *maphash.Hash, s *Style) {
 	maphash.WriteComparable(h, s.WritingDirection)
 	h.WriteString(s.Group)
 
+	maphash.WriteComparable(h, s.BackgroundClip)
 	if s.Gradients != nil {
 		maphash.WriteComparable(h, len(s.Gradients)+1)
 		for i := range s.Gradients {

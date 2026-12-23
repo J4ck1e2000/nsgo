@@ -1118,3 +1118,24 @@ func TestArbitraryTransitionProperties(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundClipClasses(t *testing.T) {
+	want(t, "unset", styled(t, "").BackgroundClip, BackgroundClip(0))
+	want(t, "bg-clip-text", styled(t, "bg-clip-text").BackgroundClip, BackgroundClipText)
+	want(t, "bg-clip-border", styled(t, "bg-clip-border").BackgroundClip, BackgroundClipBorderBox)
+	want(t, "border after text", styled(t, "bg-clip-text bg-clip-border").BackgroundClip, BackgroundClipBorderBox)
+	s := styled(t, "bg-clip-text text-transparent bg-linear-to-r from-sky-500 to-purple-600")
+	want(t, "gradient text clip", s.BackgroundClip, BackgroundClipText)
+	want(t, "gradient text color", s.Color, Transparent)
+	if len(s.Gradients) != 1 {
+		t.Errorf("gradient text has %d gradients, want 1", len(s.Gradients))
+	}
+	vs := s.viewStyle(Size{Width: 100, Height: 20}, 0, false)
+	if vs.Effects == nil || !vs.Effects.BackgroundClipText {
+		t.Errorf("view style effects %+v lack BackgroundClipText", vs.Effects)
+	}
+	plain := styled(t, "text-transparent")
+	if plain.viewStyle(Size{Width: 100, Height: 20}, 0, false).Effects != nil {
+		t.Error("a plain transparent text has effects")
+	}
+}

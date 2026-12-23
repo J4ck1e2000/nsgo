@@ -94,8 +94,11 @@ type Style struct {
 	// Gradients are drawn over Background, the first on top. A state
 	// style that sets Background and no Gradients replaces them, so press
 	// feedback shows.
-	Gradients    []Gradient
-	CornerRadius Points
+	Gradients []Gradient
+	// BackgroundClip draws Background and Gradients in the box, or only
+	// in the glyphs of the node's text.
+	BackgroundClip BackgroundClip
+	CornerRadius   Points
 	// CornerRadii, when set, gives each corner its own radius instead of
 	// CornerRadius.
 	CornerRadii Corners
@@ -625,6 +628,17 @@ const (
 	BorderCurveContinuous
 )
 
+// BackgroundClip says where a node's Background and Gradients draw.
+type BackgroundClip uint8
+
+const (
+	// BackgroundClipBorderBox fills the node's box, as CSS's border-box.
+	BackgroundClipBorderBox BackgroundClip = iota + 1
+	// BackgroundClipText fills only the glyphs of the node's text: with a
+	// transparent text color a gradient becomes the text's color.
+	BackgroundClipText
+)
+
 // Visibility says whether a node is seen while it keeps its place.
 type Visibility uint8
 
@@ -926,6 +940,7 @@ func (s Style) Merge(o Style) Style {
 	set(&s.BackgroundInsetTop, o.BackgroundInsetTop)
 	set(&s.BackgroundInsetBottom, o.BackgroundInsetBottom)
 	setSlice(&s.Gradients, o.Gradients)
+	set(&s.BackgroundClip, o.BackgroundClip)
 	set(&s.CornerRadius, o.CornerRadius)
 	set(&s.CornerRadii, o.CornerRadii)
 	set(&s.BorderCurve, o.BorderCurve)
@@ -1515,7 +1530,7 @@ func (s *Style) viewStyleWithPalette(size Size, color Color, rtl bool, pal drive
 		v.Origin = Point{X: at.X - size.Width/2, Y: at.Y - size.Height/2}
 	}
 	v.OriginZ = s.TransformOriginZ
-	if s.Shadows != nil || s.Gradients != nil || s.Filters != nil || s.BackdropFilters != nil || s.Mask != nil || s.ClipPath != nil {
+	if s.Shadows != nil || s.Gradients != nil || s.BackgroundClip == BackgroundClipText || s.Filters != nil || s.BackdropFilters != nil || s.Mask != nil || s.ClipPath != nil {
 		v.Effects = s.effectsWithPalette(size, color, pal)
 	}
 	return v
@@ -1553,10 +1568,10 @@ func (s *Style) effects(size Size, color Color) *driver.Effects {
 }
 
 func (s *Style) effectsWithPalette(size Size, color Color, pal driver.ColorLookup) *driver.Effects {
-	if s.Shadows == nil && s.Gradients == nil && s.Filters == nil && s.BackdropFilters == nil && s.Mask == nil && s.ClipPath == nil {
+	if s.Shadows == nil && s.Gradients == nil && s.BackgroundClip != BackgroundClipText && s.Filters == nil && s.BackdropFilters == nil && s.Mask == nil && s.ClipPath == nil {
 		return nil
 	}
-	e := &driver.Effects{}
+	e := &driver.Effects{BackgroundClipText: s.BackgroundClip == BackgroundClipText}
 	for _, sh := range s.Shadows {
 		if sh.Color.IsDeferred() {
 			sh.Color = driver.ResolveColor(sh.Color, color, pal)

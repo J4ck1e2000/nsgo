@@ -60,6 +60,10 @@ func viewCSS(v *view, parent *view) string {
 		c.add("backface-visibility", "hidden")
 	}
 	if e := vs.Effects; e != nil {
+		if e.BackgroundClipText {
+			c.add("background-clip", "text")
+			c.add("-webkit-background-clip", "text")
+		}
 		if len(e.Gradients) > 0 {
 			images := make([]string, len(e.Gradients))
 			for i := range e.Gradients {

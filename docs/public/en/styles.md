@@ -21,7 +21,7 @@ card := core.Style{
 ```
 
 - **Colors**: `core.RGB`, `core.RGBA`, `core.ParseColor` (`currentColor` and `color-mix()` included), `core.CurrentColor`; `core.Transparent` clears one.
-- **Shapes**: corners, borders, outlines, shadows and gradients, as in CSS. `BorderCurveContinuous` rounds corners as iOS does.
+- **Shapes**: corners, borders, outlines, shadows and gradients, as in CSS. `BorderCurveContinuous` rounds corners as iOS does. `BackgroundClipText` (Tailwind `bg-clip-text`) fills only the glyphs of the text with the background and gradients; with `Transparent` text a gradient colors the text. The web and mini programs draw it; other backends keep the box for now.
 - **Effects**: filters, masks, blend modes, 3D transforms and transitions.
 - **Backdrops**: `BackdropFilters` blurs what is behind a view; `BackdropMaterial` picks an iOS or macOS system material (blending behind transparent windows, panels and anchored overlay panels on macOS); popups shown past their window on Windows 11 draw the system's blur of what is behind them for any material but `BackdropUltraThin`, and `Env.PopupMaterials` reports where popups draw one, which `ui`'s menus and popovers follow. `GlassEffect` draws Liquid Glass on macOS and iOS 26 and a refractive shader on Android 13 or later. `GlassRegular` diffuses more of the backdrop than `GlassClear`. Set `GlassInteractive` for press feedback on macOS 27, iOS 26 and Android 13 or later. Supply a blur in `BackdropFilters` for Android 12.
 - `core.Zero` sets a length to nothing over a style that gives one.
