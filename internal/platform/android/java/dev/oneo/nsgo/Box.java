@@ -7,6 +7,8 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
@@ -98,7 +100,7 @@ final class Box extends GradientDrawable {
     static boolean covers(View view) {
         Box box = background(view);
         return box != null && view.getAlpha() >= 1f && !box.filtered() && box.look.clipPath == null
-                && view.getLayerType() == View.LAYER_TYPE_NONE
+                && view.getLayerType() == View.LAYER_TYPE_NONE && !box.look.clipText
                 && (box.look.background >>> 24) == 0xff && !box.look.rounded();
     }
 
@@ -246,7 +248,8 @@ final class Box extends GradientDrawable {
             bordered = look.border > 0 && (look.borderColor >>> 24) != 0;
         }
         hasBorder = bordered;
-        hasBody = (look.background >>> 24) != 0 || look.gradients.length > 0 || hasInset || hasBorder;
+        boolean fillsBox = !look.clipText && ((look.background >>> 24) != 0 || look.gradients.length > 0);
+        hasBody = fillsBox || hasInset || hasBorder;
         hasOutline = look.outline != null && look.outline.width > 0 && (look.outline.color >>> 24) != 0;
         setColor(look.background);
         float[] c = corners();
@@ -295,12 +298,13 @@ final class Box extends GradientDrawable {
         float w = b.width(), h = b.height();
         if (w <= 0 || h <= 0) return;
         // Fast path for square boxes with only solid fill and/or solid border (most table rows and cells).
-        if (!drawOuter && drawBody && !drawOutline && !look.rounded() && look.gradients.length == 0 && !hasInset) {
+        if (!drawOuter && drawBody && !drawOutline && !look.rounded() && look.gradients.length == 0 && !hasInset
+                && !look.clipText) {
             if (drawSquareBody(canvas, b.left, b.top, w, h)) return;
         }
         float[] radii = Shape.fit(corners(), w, h);
         if (!drawOuter && drawBody && !drawOutline && !look.continuous && look.gradients.length == 0 && !hasInset
-                && drawRoundBody(canvas, b.left, b.top, w, h, radii)) {
+                && !look.clipText && drawRoundBody(canvas, b.left, b.top, w, h, radii)) {
             return;
         }
         boolean continuous = look.continuous;
@@ -324,23 +328,25 @@ final class Box extends GradientDrawable {
         if (drawBody) {
             paint.setStyle(Paint.Style.FILL);
             boolean rimmed = look.hasRim();
-            if (rimmed) {
-                // Stop the fill inset under the border so curved outer edge pixels take only the rimmed border color, matching driver.ViewStyle.Rim (and border()'s 1 px minimum stroke width).
-                float inset = Math.max(0.75f, look.rimInset());
-                if (w > 2 * inset && h > 2 * inset) {
-                    box(path, inset, inset, w - 2 * inset, h - 2 * inset, Shape.inset(radii, inset), continuous);
+            if (!look.clipText) {
+                if (rimmed) {
+                    // Stop the fill inset under the border so curved outer edge pixels take only the rimmed border color, matching driver.ViewStyle.Rim (and border()'s 1 px minimum stroke width).
+                    float inset = Math.max(0.75f, look.rimInset());
+                    if (w > 2 * inset && h > 2 * inset) {
+                        box(path, inset, inset, w - 2 * inset, h - 2 * inset, Shape.inset(radii, inset), continuous);
+                        paint.setColor(look.background);
+                        canvas.drawPath(path, paint);
+                    }
+                } else if ((look.background >>> 24) != 0) {
                     paint.setColor(look.background);
                     canvas.drawPath(path, paint);
                 }
-            } else if ((look.background >>> 24) != 0) {
-                paint.setColor(look.background);
-                canvas.drawPath(path, paint);
-            }
-            for (int i = look.gradients.length - 1; i >= 0; i--) {
-                paint.setShader(look.gradients[i].shader(w, h));
-                paint.setColor(0xff000000);
-                canvas.drawPath(path, paint);
-                paint.setShader(null);
+                for (int i = look.gradients.length - 1; i >= 0; i--) {
+                    paint.setShader(look.gradients[i].shader(w, h));
+                    paint.setColor(0xff000000);
+                    canvas.drawPath(path, paint);
+                    paint.setShader(null);
+                }
             }
             if (hasInset || hasBorder) {
                 float[] widths = widths();
@@ -550,6 +556,56 @@ final class Box extends GradientDrawable {
      * same all round, else the ring between the box and the padding box,
      * each side filling its part, as CSS joins sides that differ.
      */
+    /** Whether backgroundClip: text paints view's background and gradients inside its text's glyphs. */
+    static boolean clipsBackgroundToText(View view) {
+        Box box = background(view);
+        return box != null && box.look.clipText;
+    }
+
+    private static Paint srcIn;
+
+    /**
+     * Draws the box's background and gradients inside the glyphs already in canvas, in view
+     * coordinates: the layer composites over the glyphs with SRC_IN, so only their coverage keeps.
+     */
+    static void drawClippedBackground(View view, Canvas canvas) {
+        Box box = background(view);
+        if (box == null) return;
+        box.drawClippedBackground(canvas);
+    }
+
+    private void drawClippedBackground(Canvas canvas) {
+        if (!look.clipText || ((look.background >>> 24) == 0 && look.gradients.length == 0)) return;
+        Rect b = getBounds();
+        float w = b.width(), h = b.height();
+        if (w <= 0 || h <= 0) return;
+        if (srcIn == null) {
+            srcIn = new Paint();
+            srcIn.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+        }
+        int save = canvas.saveLayer(null, srcIn);
+        canvas.save();
+        canvas.translate(b.left, b.top);
+        boolean rounded = look.rounded();
+        if (rounded) box(path, 0, 0, w, h, Shape.fit(corners(), w, h), look.continuous);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setShader(null);
+        if ((look.background >>> 24) != 0) {
+            paint.setColor(look.background);
+            if (rounded) canvas.drawPath(path, paint);
+            else canvas.drawRect(0, 0, w, h, paint);
+        }
+        for (int i = look.gradients.length - 1; i >= 0; i--) {
+            paint.setShader(look.gradients[i].shader(w, h));
+            paint.setColor(0xff000000);
+            if (rounded) canvas.drawPath(path, paint);
+            else canvas.drawRect(0, 0, w, h, paint);
+            paint.setShader(null);
+        }
+        canvas.restore();
+        canvas.restoreToCount(save);
+    }
+
     private void border(Canvas canvas, float w, float h, float[] radii, float[] widths, int borderColor) {
         int[] colors;
         if (look.sides) {

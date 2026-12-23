@@ -53,6 +53,7 @@ type drawnText interface {
 	driver.TextLayout
 	inkBounds(box driver.Bounds) rectF
 	drawBackgrounds(p *painter, x, y float32, tint *driver.Color)
+	drawClippedBackground(p *painter, x, y float32, brush *comObject)
 	draw(p *painter, x, y float32)
 }
 
@@ -1733,6 +1734,34 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 		d.draw(p, x, y)
 	}
 	runtime.KeepAlive(l)
+}
+
+// drawClippedBackground draws the layout's visible glyphs in brush, the
+// backgroundClip: text fill, under the text's own pass.
+func (l *textLayout) drawClippedBackground(p *painter, x, y float32, brush *comObject) {
+	if l.layout == nil || brush == nil {
+		return
+	}
+	l.effects(p)
+	if !l.clip.empty() {
+		p.pushClipRect(rectF{l.clip.left + x, l.clip.top + y, l.clip.right + x, l.clip.bottom + y})
+	}
+	for _, g := range l.groups {
+		clip := len(l.groups) > 1
+		if clip {
+			first, last := l.lines[g.from], l.lines[g.to-1]
+			p.pushClipRect(rectF{-unbounded, y + first.top, unbounded, y + last.top + last.height})
+		}
+		ctx := textDrawContext{shifts: l.shifts, dc: p.dc, defaultBrush: brush, fillBrush: brush, scale: float32(p.scale)}
+		l.layout.callF(layoutDraw, 0b1100, uintptr(unsafe.Pointer(&ctx)), textRendererObj.ptr(), f32(x), f32(y+g.shift))
+		runtime.KeepAlive(&ctx)
+		if clip {
+			p.pop()
+		}
+	}
+	if !l.clip.empty() {
+		p.pop()
+	}
 }
 
 // drawShadow draws the shadow of the glyphs: the layout recorded on the

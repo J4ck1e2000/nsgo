@@ -911,10 +911,21 @@ final class Text {
         @Override
         public void updateDrawState(TextPaint paint) {
             updateMeasureState(paint);
+            if (coverage) {
+                paint.setColor(0xff000000);
+                paint.setFlags(paint.getFlags() & ~(Paint.UNDERLINE_TEXT_FLAG | Paint.STRIKE_THRU_TEXT_FLAG));
+                return;
+            }
             paint.setColor(style.color);
             paint.setFlags(style.paintFlags(paint.getFlags()));
         }
     }
+
+    /**
+     * Set while TextNode draws glyph coverage for backgroundClip: text: every run draws opaque
+     * black, without decoration lines, whatever its color.
+     */
+    static boolean coverage;
 
     /**
      * Marks a hidden span in the laid-out text: measured in its own font metrics so wrapping, alignment and hit testing match visible text, skipped as TextNode draws (drawLines), and left out of copies.

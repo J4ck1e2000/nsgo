@@ -87,11 +87,12 @@ var safeArrayGetUBound = oleaut32.NewProc("SafeArrayGetUBound")
 // monoText lays a line out ten points a character, for range boxes.
 type monoText struct{}
 
-func (monoText) Release()                                                  {}
-func (monoText) inkBounds(driver.Bounds) rectF                             { return rectF{} }
-func (monoText) drawBackgrounds(*painter, float32, float32, *driver.Color) {}
-func (monoText) draw(*painter, float32, float32)                           {}
-func (monoText) HitTest(driver.Point) driver.Caret                         { return driver.Caret{} }
+func (monoText) Release()                                                     {}
+func (monoText) inkBounds(driver.Bounds) rectF                                { return rectF{} }
+func (monoText) drawBackgrounds(*painter, float32, float32, *driver.Color)    {}
+func (monoText) drawClippedBackground(*painter, float32, float32, *comObject) {}
+func (monoText) draw(*painter, float32, float32)                              {}
+func (monoText) HitTest(driver.Point) driver.Caret                            { return driver.Caret{} }
 func (monoText) CaretRect(c driver.Caret) (driver.Bounds, bool) {
 	return driver.Bounds{Origin: driver.Point{X: driver.Points(10 * c.Offset)}, Size: driver.Size{Height: 20}}, true
 }

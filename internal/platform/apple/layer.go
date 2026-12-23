@@ -5,6 +5,7 @@ package apple
 import (
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"structs"
 	"time"
@@ -134,8 +135,8 @@ func styleLayerBound(layer objc.ID, was, vs *driver.ViewStyle, view objc.ID, bou
 			}
 		}()
 	}
-	if was == nil || vs.Background != was.Background {
-		setLayerColor(layer, selSetBackgroundColor, vs.Background)
+	if bg, wasBg := layerBackground(vs), layerBackground(was); was == nil || bg != wasBg {
+		setLayerColor(layer, selSetBackgroundColor, bg)
 	}
 	if was == nil || vs.CornerRadius != was.CornerRadius {
 		MsgSetFloat64(layer, selSetCornerRadius, float64(vs.CornerRadius))
@@ -219,6 +220,24 @@ func styleLayerBound(layer objc.ID, was, vs *driver.ViewStyle, view objc.ID, bou
 	}
 }
 
+// TextBackgroundChanged reports whether a and b differ in what
+// backgroundClip: text paints inside a text's glyphs.
+func TextBackgroundChanged(a, b *driver.ViewStyle) bool {
+	clipA, clipB := clipsBackgroundToText(a), clipsBackgroundToText(b)
+	if clipA != clipB {
+		return true
+	}
+	if !clipA {
+		return false
+	}
+	if a.Background != b.Background {
+		return true
+	}
+	return !slices.EqualFunc(a.Effects.Gradients, b.Effects.Gradients, func(x, y driver.GradientPaint) bool {
+		return x.Equal(&y)
+	})
+}
+
 // isLayerOpaque reports whether layer's own solid background covers its entire
 // rectangular bounds without transparency, rounding, blending or effects.
 func isLayerOpaque(vs *driver.ViewStyle) bool {
@@ -289,8 +308,8 @@ func RestyleLayerGeometry(layer objc.ID, shown, vs *driver.ViewStyle, view objc.
 		styleLayerBound(layer, shown, vs, view, bound, geom)
 		return true
 	}
-	if vs.Background != shown.Background {
-		recolorLayer(layer, vs.Background)
+	if bg, shownBg := layerBackground(vs), layerBackground(shown); bg != shownBg && !clipsBackgroundToText(vs) {
+		recolorLayer(layer, bg)
 	}
 	if vs.Opacity != shown.Opacity {
 		setLayerOpacity(layer, vs.Opacity)
@@ -299,7 +318,7 @@ func RestyleLayerGeometry(layer objc.ID, shown, vs *driver.ViewStyle, view objc.
 		SetTransformGeometry(layer, vs.Transform, geom)
 	}
 	if d := decors[layer]; d != nil {
-		d.vs.Background, d.vs.Opacity, d.vs.Transform = vs.Background, vs.Opacity, vs.Transform
+		d.vs.Background, d.vs.Opacity, d.vs.Transform = layerBackground(vs), vs.Opacity, vs.Transform
 	}
 	return false
 }

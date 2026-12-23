@@ -508,6 +508,7 @@ func (v *view) styleLayer(vs *driver.ViewStyle, bound uint16) {
 		// RestyleLayer may create per-side rings after setBackdrop ran; move them above the backdrop now that they exist.
 		apple.MoveBorders(layer, v.borderHost())
 	}
+	clipChanged := apple.TextBackgroundChanged(v.drawnStyle(), &drawn)
 	if drawn == *v.viewStyle() {
 		v.drawn = v.viewStyle()
 	} else {
@@ -515,6 +516,9 @@ func (v *view) styleLayer(vs *driver.ViewStyle, bound uint16) {
 		v.drawn = &cp
 	}
 	v.styled = true
+	if clipChanged {
+		v.redraw()
+	}
 	if drawn.Transform != (driver.Transform{}) || drawn.Animation.Active() {
 		v.transformed = true
 	}

@@ -219,9 +219,22 @@ func SyncClippedContentLayer(
 	}
 }
 
+// TextBackground is what backgroundClip: text paints inside a text view's
+// glyphs instead of its box.
+type TextBackground struct {
+	// Color fills the box's area inside the glyphs.
+	Color driver.Color
+	// Gradients paint over Color, the first on top.
+	Gradients []driver.GradientPaint
+	// Width and Height are the view's size the gradients resolve over.
+	Width, Height float64
+}
+
 // DrawContent draws either a canvas (when paintCanvas != nil) or a text layout
 // into layer's CoreGraphics context ctx, flipped top-down and translated by
-// -frame.Origin so viewport-clipped slices render at the layer's origin.
+// -frame.Origin so viewport-clipped slices render at the layer's origin. A
+// TextBackground paints the view's background and gradients inside the
+// glyphs before the text draws.
 func DrawContent(
 	layer objc.ID,
 	ctx uintptr,
@@ -230,13 +243,14 @@ func DrawContent(
 	box driver.Bounds,
 	layout *Layout,
 	animated driver.AnimatedValues,
+	clip *TextBackground,
 	paintCanvas func(baseUp bool),
 ) {
 	if ctx == 0 || frame.Size.Width <= 0 || frame.Size.Height <= 0 {
 		return
 	}
 	flipped := MsgBool(layer, selLayerContentsFlipped)
-	if paintCanvas == nil && !flipped && !animated.Has(driver.PropTextColor) {
+	if paintCanvas == nil && clip == nil && !flipped && !animated.Has(driver.PropTextColor) {
 		if layout.DrawDirect(ctx, frame.Size.Height, frame.Origin.X, frame.Origin.Y, BoundsRect(box)) {
 			return
 		}
@@ -248,6 +262,9 @@ func DrawContent(
 		if paintCanvas != nil {
 			paintCanvas(baseUp)
 			return
+		}
+		if clip != nil {
+			PaintClippedBackground(ctx, layout, BoundsRect(box), clip.Color, clip.Gradients, clip.Width, clip.Height)
 		}
 		layout.Draw(ctx, viewHeight, BoundsRect(box), baseUp)
 		if animated.Has(driver.PropTextColor) {

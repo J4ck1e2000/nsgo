@@ -39,6 +39,8 @@ final class Look {
     Outline outline;
     Shadow[] shadows = {};
     Box.Gradient[] gradients = {};
+    /** `backgroundClip: "text"`: the background and gradients paint in a text's glyphs, not its box. */
+    boolean clipText;
     /** Turns out of the plane, the depth they are seen from and where they act, from the center. */
     float rotationX, rotationY, cameraDistance, originX, originY;
     boolean backfaceHidden;
@@ -103,6 +105,7 @@ final class Look {
         outline = src.outline;
         shadows = src.shadows;
         gradients = src.gradients;
+        clipText = src.clipText;
         rotationX = src.rotationX;
         rotationY = src.rotationY;
         cameraDistance = src.cameraDistance;
@@ -140,6 +143,7 @@ final class Look {
         }
         if (shadows != o.shadows && (shadows.length != 0 || o.shadows.length != 0)) return false;
         if (gradients != o.gradients && (gradients.length != 0 || o.gradients.length != 0)) return false;
+        if (clipText != o.clipText) return false;
         return clipPath == o.clipPath || java.util.Arrays.equals(clipPath, o.clipPath);
     }
 
@@ -214,7 +218,15 @@ final class Look {
      * whether the view's opacity is moving, such as in a transition.
      */
     void apply(View view, Box bg, boolean fading) {
-        if (!bg.sameLook(this)) bg.decorate(this);
+        if (!bg.sameLook(this)) {
+            Look prior = bg.applied();
+            bg.decorate(this);
+            // A text's own draw paints the clipped background: redraw it when
+            // that background, its gradients or the clip flag change.
+            if (view instanceof TextNode && (clipText || (prior != null && prior.clipText))) {
+                view.invalidate();
+            }
+        }
         // A view below full opacity with an overlapping render is drawn through a layer of its bounds, which cuts off the shadows and outline it draws outside them. While its opacity moves, fade each of its draws instead; at a steady opacity keep the layer, which fades the view and its children as one, as other platforms do.
         boolean flat = fading && bg.drawsOutside();
         if (flat != bg.flattened) {
@@ -393,7 +405,7 @@ final class Look {
         return rounded() && border > 0 && !sides && borderAlpha != 0 && bgAlpha != 0
                 && (bgAlpha == 0xff || borderAlpha == 0xff)
                 && borderStyle != Protocol.BORDER_DASHED && borderStyle != Protocol.BORDER_DOTTED
-                && gradients.length == 0;
+                && gradients.length == 0 && !clipText;
     }
 
     /** The border color composited over the background for a rim, as driver.ViewStyle.Rim. */

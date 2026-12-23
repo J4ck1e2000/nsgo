@@ -1172,18 +1172,21 @@ func (p *painter) drawContent(v *view, s *driver.ViewStyle, world matrix) {
 			p.drawBackdrop(e, &b, world)
 		}
 	}
+	clipText := e.BackgroundClipText
 	if rim, inset, ok := s.Rim(); ok {
-		if own {
+		if own && !clipText {
 			p.fillRim(&b, s.Background, inset)
 		}
 		rimmed := *s
 		rimmed.BorderColor = rim
 		s = &rimmed
-	} else if own {
+	} else if own && !clipText {
 		p.fillBox(&b, s.Background, nil)
 	}
 	if own {
-		p.drawGradients(&b, e.Gradients)
+		if !clipText {
+			p.drawGradients(&b, e.Gradients)
+		}
 		if glass && !p.drawGlass(v, s, &b, world) {
 			p.drawBackdrop(e, &b, world)
 		}
@@ -1245,6 +1248,12 @@ func (p *painter) drawContent(v *view, s *driver.ViewStyle, world matrix) {
 	}
 	if own && v.text != nil {
 		x, y := float32(v.content.Origin.X), float32(v.content.Origin.Y)
+		if brush, owned := p.textClipBrush(s, width, height); brush != nil {
+			v.text.drawClippedBackground(p, x, y, brush)
+			if owned {
+				brush.release()
+			}
+		}
 		selected := v.selEnd > v.selStart
 		tinted := v.animated.Has(driver.PropTextColor)
 		if !tinted || selected {

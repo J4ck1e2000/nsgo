@@ -275,6 +275,24 @@ func (p *painter) gradientBrush(g *driver.GradientPaint, w, h float32) *comObjec
 	return brush
 }
 
+// textClipBrush returns the brush backgroundClip: text draws a view's
+// glyphs with: the first gradient that makes a brush, else its background
+// color. owned reports that the caller releases it.
+func (p *painter) textClipBrush(s *driver.ViewStyle, w, h float32) (brush *comObject, owned bool) {
+	if s.Effects == nil || !s.Effects.BackgroundClipText {
+		return nil, false
+	}
+	for i := range s.Effects.Gradients {
+		if b := p.gradientBrush(&s.Effects.Gradients[i], w, h); b != nil {
+			return b, true
+		}
+	}
+	if !visible(s.Background) {
+		return nil, false
+	}
+	return p.solid(s.Background), false
+}
+
 // drawGradients draws the gradients over the background, the first on
 // top, in the box.
 func (p *painter) drawGradients(b *box, paints []driver.GradientPaint) {

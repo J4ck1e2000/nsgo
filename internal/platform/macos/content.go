@@ -87,7 +87,12 @@ func drawContent(_ objc.ID, _ objc.SEL, layer objc.ID, ctx uintptr) {
 			}
 		}
 	}
-	apple.DrawContent(layer, ctx, f, h, v.box, v.layout, v.animated, paint)
+	var clip *apple.TextBackground
+	if vs := v.animated.Apply(*v.viewStyle()); vs.Effects != nil && vs.Effects.BackgroundClipText {
+		clip = &apple.TextBackground{Color: vs.Background, Gradients: vs.Effects.Gradients,
+			Width: float64(v.frame.Size.Width), Height: float64(v.frame.Size.Height)}
+	}
+	apple.DrawContent(layer, ctx, f, h, v.box, v.layout, v.animated, clip, paint)
 }
 
 // redraw draws v's content again: now if some of v can be seen, else

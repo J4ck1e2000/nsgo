@@ -3330,8 +3330,9 @@ func (w *window) reportModality(message uint32, wParam, lParam uintptr) {
 // background is the color behind v: its own or its nearest ancestor's.
 func background(v *view) driver.Color {
 	for ; v != nil; v = v.parent {
-		if v.viewStyle().Background&0xff != 0 {
-			return v.viewStyle().Background
+		s := v.viewStyle()
+		if s.Background&0xff != 0 && (s.Effects == nil || !s.Effects.BackgroundClipText) {
+			return s.Background
 		}
 	}
 	return driver.RGB(0xffffff)
@@ -3344,8 +3345,8 @@ func background(v *view) driver.Color {
 func (w *window) edgeColor() driver.Color {
 	c := driver.RGB(0xffffff)
 	for v := w.view(w.root); v != nil; {
-		if v.viewStyle().Background&0xff == 0xff {
-			c = v.viewStyle().Background
+		if s := v.viewStyle(); s.Background&0xff == 0xff && (s.Effects == nil || !s.Effects.BackgroundClipText) {
+			c = s.Background
 		}
 		var top *view
 		for _, k := range v.children {

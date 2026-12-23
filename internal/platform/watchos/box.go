@@ -43,14 +43,16 @@ func boxOps(s *driver.ViewStyle, w, h float32) (back, front []driver.DrawOp) {
 	}
 	border := *s
 	if rim, inset, ok := s.Rim(); ok {
-		d.SetFillColor(s.Background)
-		d.FillPath(shape(radii, continuous, w, h, float32(inset)), driver.NonZero)
+		if !e.BackgroundClipText {
+			d.SetFillColor(s.Background)
+			d.FillPath(shape(radii, continuous, w, h, float32(inset)), driver.NonZero)
+		}
 		border.BorderColor = rim
-	} else if s.Background&0xff != 0 {
+	} else if s.Background&0xff != 0 && !e.BackgroundClipText {
 		d.SetFillColor(s.Background)
 		d.FillPath(shape(radii, continuous, w, h, 0), driver.NonZero)
 	}
-	if len(e.Gradients) > 0 {
+	if len(e.Gradients) > 0 && !e.BackgroundClipText {
 		d.Save()
 		d.ClipPath(shape(radii, continuous, w, h, 0), driver.NonZero)
 		for i := len(e.Gradients) - 1; i >= 0; i-- {

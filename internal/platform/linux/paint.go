@@ -123,14 +123,16 @@ func (w *window) snapshotView(v *view, snap uintptr) {
 			w.snapshotBackdrop(v, cur, &sh, e.BackdropFilters)
 		}
 		if rim, inset, ok := s.Rim(); ok {
-			sh.fillRim(cur, s.Background, inset)
+			if !e.BackgroundClipText {
+				sh.fillRim(cur, s.Background, inset)
+			}
 			rimmed := *s
 			rimmed.BorderColor = rim
 			s = &rimmed
-		} else if s.Background&0xff != 0 {
+		} else if s.Background&0xff != 0 && !e.BackgroundClipText {
 			sh.fill(cur, s.Background)
 		}
-		if len(e.Gradients) > 0 {
+		if len(e.Gradients) > 0 && !e.BackgroundClipText {
 			sh.pushClip(cur)
 			for i := len(e.Gradients) - 1; i >= 0; i-- {
 				appendGradient(cur, &e.Gradients[i], width, height)
@@ -576,6 +578,9 @@ func (w *window) snapshotContent(v *view, s *driver.ViewStyle, snap uintptr) {
 		var tint *driver.Color
 		if tinted {
 			tint = &a.TextColor
+		}
+		if e := s.Effects; e != nil && e.BackgroundClipText {
+			l.snapshotClippedBackground(snap, v.content.Origin.X, v.content.Origin.Y, float32(size.Width), float32(size.Height), s.Background, e.Gradients)
 		}
 		l.snapshotBackgrounds(snap, v.content.Origin.X, v.content.Origin.Y, tint)
 		snapshotSelection(w, v, l, snap, v.content.Origin.X, v.content.Origin.Y)

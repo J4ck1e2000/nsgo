@@ -945,6 +945,10 @@ func hostDraw(id uint32, ctx uintptr, w, h float64) {
 		case v.layout != nil:
 			box := v.box
 			r := apple.Rect(float64(box.Origin.X), float64(box.Origin.Y), float64(box.Size.Width), float64(box.Size.Height))
+			if st := n.shownStyle(); st.Effects != nil && st.Effects.BackgroundClipText {
+				apple.PaintClippedBackground(ctx, v.layout, r, st.Background, st.Effects.Gradients,
+					float64(f.Size.Width), float64(f.Size.Height))
+			}
 			v.layout.DrawBackgrounds(ctx, apple.Rect(float64(box.Origin.X), float64(box.Origin.Y), 0, 0))
 			v.layout.Draw(ctx, float64(f.Size.Height), r, baseUp)
 		case v.drawing != nil:

@@ -34,6 +34,8 @@ public class Canvas {
     private int depth;
 
     public int save() { return depth++; }
+    public void restore() {}
+    public int saveLayer(RectF bounds, Paint paint) { return save(); }
     public void restoreToCount(int count) { depth = count; }
     public void translate(float dx, float dy) {}
 

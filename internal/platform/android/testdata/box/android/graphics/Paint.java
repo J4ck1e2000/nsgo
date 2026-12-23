@@ -26,4 +26,5 @@ public class Paint {
     public void setShader(Shader shader) { this.shader = shader; }
     public void setColorFilter(ColorFilter filter) {}
     public void setBlendMode(BlendMode mode) {}
+    public void setXfermode(PorterDuffXfermode mode) {}
 }

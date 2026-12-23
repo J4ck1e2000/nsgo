@@ -94,6 +94,12 @@ type textLayout struct {
 	nodeReady bool
 	nodeX     driver.Points
 	nodeY     driver.Points
+	// mask is the cached render node of the glyphs in opaque black, the
+	// mask of backgroundClip: text, built at (maskX, maskY) and freed by Release.
+	mask      uintptr
+	maskReady bool
+	maskX     driver.Points
+	maskY     driver.Points
 }
 
 // pangoGlyphGeometry, pangoGlyphInfo, pangoGlyphString and pangoGlyphItem
@@ -1842,6 +1848,90 @@ func (l *textLayout) buildLayoutNode(x, y driver.Points) uintptr {
 	return gtkSnapshotFreeToNode(snap)
 }
 
+// maskStyle returns st opaque black without decorations, for glyph coverage.
+func maskStyle(st driver.TextStyle) driver.TextStyle {
+	st.Color = 0x000000ff
+	st.Decoration = 0
+	st.DecorationColor = 0
+	st.DecorationStyle = 0
+	st.DecorationThickness = 0
+	return st
+}
+
+// maskNode returns the render node of l's visible glyphs in opaque colors,
+// the alpha mask of backgroundClip: text, drawn at x, y and cached until
+// release.
+func (l *textLayout) maskNode(x, y driver.Points) uintptr {
+	if l.maskReady && l.maskX == x && l.maskY == y {
+		return l.mask
+	}
+	if l.mask != 0 {
+		gskRenderNodeUnref(l.mask)
+		l.mask = 0
+	}
+	src := l.textSource
+	src.shadow = driver.TextShadow{}
+	src.style = maskStyle(src.style)
+	if len(src.spans) > 0 {
+		src.spans = append([]driver.TextSpan(nil), src.spans...)
+		for i := range src.spans {
+			src.spans[i].Style = maskStyle(src.spans[i].Style)
+		}
+	}
+	layout := pangoCairoCreateLayout(scratchCairo())
+	applyLayout(layout, &src, l.width, true)
+	pangoCairoUpdateLayout(scratchCairo(), layout)
+	ml := &textLayout{textSource: src, width: l.width, height: l.height, layout: layout}
+	snap := gtkSnapshotNew()
+	if src.hasHidden() {
+		// Draw the visible runs only, as the text itself does.
+		bounds := ml.contentBounds(float32(x), float32(y), float32(l.width), float32(l.height))
+		cr := gtkSnapshotAppendCairo(snap, &bounds)
+		ml.drawRuns(cr, x, y)
+		cairoDestroy(cr)
+	} else {
+		if x != 0 || y != 0 {
+			gtkSnapshotSave(snap)
+			pt := graphenePoint{float32(x), float32(y)}
+			gtkSnapshotTranslate(snap, &pt)
+		}
+		black := gdkRGBA{a: 1}
+		gtkSnapshotAppendLayout(snap, layout, &black)
+		if x != 0 || y != 0 {
+			gtkSnapshotRestore(snap)
+		}
+	}
+	node := gtkSnapshotFreeToNode(snap)
+	gObjectUnref(layout)
+	l.mask, l.maskX, l.maskY, l.maskReady = node, x, y, true
+	return node
+}
+
+// snapshotClippedBackground paints the view's background color and
+// gradients (the first on top) inside the glyphs of l, at content origin
+// x, y, over a width by height view box.
+func (l *textLayout) snapshotClippedBackground(snap uintptr, x, y driver.Points, width, height float32, bg driver.Color, gradients []driver.GradientPaint) {
+	if width <= 0 || height <= 0 || (bg&0xff == 0 && len(gradients) == 0) {
+		return
+	}
+	mask := l.maskNode(x, y)
+	if mask == 0 {
+		return
+	}
+	gtkSnapshotPushMask(snap, maskAlpha)
+	gtkSnapshotAppendNode(snap, mask)
+	gtkSnapshotPop(snap)
+	if bg&0xff != 0 {
+		c := rgba(bg)
+		box := grapheneRect{0, 0, width, height}
+		gtkSnapshotAppendColor(snap, &c, &box)
+	}
+	for i := len(gradients) - 1; i >= 0; i-- {
+		appendGradient(snap, &gradients[i], width, height)
+	}
+	gtkSnapshotPop(snap)
+}
+
 // snapshot appends the glyphs with their top-left at x, y to snap from l's
 // cached GskRenderNode: direct GskTextNodes built from the engine thread's
 // shaped runs on the common path (avoiding main-thread Pango re-shaping), or a
@@ -1978,10 +2068,13 @@ func (l *textLayout) Release() {
 		return
 	}
 	node := l.node
+	mask := l.mask
 	layout := l.layout
 	runs := l.runs
 	l.node = 0
 	l.nodeReady = false
+	l.mask = 0
+	l.maskReady = false
 	l.layout = 0
 	l.runs = nil
 
@@ -1989,6 +2082,9 @@ func (l *textLayout) Release() {
 		var objs []pangoRelease
 		if node != 0 {
 			objs = append(objs, pangoRelease{kind: releaseGskRenderNode, ptr: node})
+		}
+		if mask != 0 {
+			objs = append(objs, pangoRelease{kind: releaseGskRenderNode, ptr: mask})
 		}
 		if layout != 0 {
 			objs = append(objs, pangoRelease{kind: releaseGObject, ptr: layout})
@@ -2007,6 +2103,9 @@ func (l *textLayout) Release() {
 	release := func() {
 		if node != 0 {
 			gskRenderNodeUnref(node)
+		}
+		if mask != 0 {
+			gskRenderNodeUnref(mask)
 		}
 		if layout != 0 {
 			gObjectUnref(layout)

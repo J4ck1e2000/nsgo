@@ -196,6 +196,21 @@ func needsShape(vs *driver.ViewStyle, radii driver.Corners) bool {
 	return false
 }
 
+// clipsBackgroundToText reports whether vs paints its background and
+// gradients inside its text's glyphs instead of its box.
+func clipsBackgroundToText(vs *driver.ViewStyle) bool {
+	return vs != nil && vs.Effects != nil && vs.Effects.BackgroundClipText
+}
+
+// layerBackground returns the color layer shows for vs: none when
+// backgroundClip: text paints it inside the text's glyphs.
+func layerBackground(vs *driver.ViewStyle) driver.Color {
+	if vs == nil || clipsBackgroundToText(vs) {
+		return 0
+	}
+	return vs.Background
+}
+
 // applyDecor draws what vs needs beyond the layer's own properties, for
 // the layer's bounds.
 func applyDecor(layer objc.ID, vs *driver.ViewStyle, bound uint16) {
@@ -212,6 +227,14 @@ func applyDecor(layer objc.ID, vs *driver.ViewStyle, bound uint16) {
 		decors[layer] = d
 	}
 	d.vs = *vs
+	if clipsBackgroundToText(vs) {
+		// The box draws neither the fill nor the gradients: the content
+		// layer paints them inside the text's glyphs.
+		d.vs.Background = 0
+		clipped := *vs.Effects
+		clipped.Gradients = nil
+		d.vs.Effects = &clipped
+	}
 	d.bound = bound
 	if tr := vs.Transition; tr.Duration > 0 && bound&(1<<driver.PropBackground) == 0 &&
 		(tr.Properties == 0 || tr.Properties&driver.TransitionBackground != 0) {
@@ -395,6 +418,9 @@ func cornersOf(radii driver.Corners) (driver.Points, uint) {
 // vs's outer shadows inside the box. A background a Core Animation
 // transition animates stays the layer's own.
 func coversShadows(layer objc.ID, vs *driver.ViewStyle, e *driver.Effects, bound uint16) bool {
+	if clipsBackgroundToText(vs) {
+		return false
+	}
 	outer := false
 	for _, sh := range e.Shadows {
 		outer = outer || !sh.Inset

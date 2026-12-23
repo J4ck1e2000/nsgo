@@ -350,6 +350,9 @@ class TextNode extends BoundedLayout {
                 canvas.save();
                 clipShown(canvas, shownHeight);
             }
+            if (Box.clipsBackgroundToText(this)) {
+                drawClippedBackground(canvas);
+            }
             drawBackgrounds(canvas);
             if (selEnd > selStart) {
                 int color = selectionColor;
@@ -383,6 +386,50 @@ class TextNode extends BoundedLayout {
             }
         } finally {
             if (linearText) paint.setFlags(origFlags);
+        }
+    }
+
+    /** backgroundClip: text: draws the view's background and gradients inside the text's glyphs. */
+    private void drawClippedBackground(Canvas canvas) {
+        int layer = canvas.saveLayer(null, null);
+        drawCoverage(canvas);
+        canvas.save();
+        canvas.translate(-x, -y);
+        Box.drawClippedBackground(this, canvas);
+        canvas.restore();
+        canvas.restoreToCount(layer);
+    }
+
+    /** Draws the visible glyphs opaque black, the shape backgroundClip: text fills. */
+    private void drawCoverage(Canvas canvas) {
+        boolean prev = Text.coverage;
+        Text.coverage = true;
+        try {
+            if (drawnLines != null) {
+                for (Text.DrawnLine dl : drawnLines) {
+                    canvas.save();
+                    canvas.translate(dl.dx, dl.dy);
+                    drawOpaque(dl.layout, canvas);
+                    canvas.restore();
+                }
+            } else {
+                drawOpaque(layout, canvas);
+            }
+        } finally {
+            Text.coverage = prev;
+        }
+    }
+
+    private static void drawOpaque(StaticLayout layout, Canvas canvas) {
+        TextPaint paint = layout.getPaint();
+        int color = paint.getColor(), flags = paint.getFlags();
+        paint.setColor(0xff000000);
+        paint.setFlags(flags & ~(Paint.UNDERLINE_TEXT_FLAG | Paint.STRIKE_THRU_TEXT_FLAG));
+        try {
+            layout.draw(canvas);
+        } finally {
+            paint.setColor(color);
+            paint.setFlags(flags);
         }
     }
 
