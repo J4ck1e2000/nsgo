@@ -262,8 +262,9 @@ func (s *surface) writeAnimatedStyle(v *view, at time.Duration, displayFrame boo
 		}
 	}
 	inline := webstyle.AnimatedInline(base, v.animated)
-	if v.glassActive && inline["background-color"] != "" {
-		// The glass shader renders the animated background tint.
+	if (v.glassActive || (base.Effects != nil && base.Effects.BackgroundClipText && v.kind != driver.KindText)) && inline["background-color"] != "" {
+		// The glass shader renders the animated background tint, and
+		// BackgroundClipText paints no box fill on non-Text views.
 		inline["background-color"] = "transparent"
 	}
 	v.css().set(inline)

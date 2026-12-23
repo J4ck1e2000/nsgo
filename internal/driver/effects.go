@@ -284,7 +284,9 @@ type Effects struct {
 	// first on top.
 	Gradients []GradientPaint
 	// BackgroundClipText draws the background color and gradients only
-	// in the glyphs of the view's text.
+	// inside the glyphs of a Text view's own text. On non-Text views, the
+	// background color and gradients draw nothing rather than clipping onto
+	// descendant text.
 	BackgroundClipText bool
 	// Filters change what the view and its children draw, in order.
 	Filters []Filter

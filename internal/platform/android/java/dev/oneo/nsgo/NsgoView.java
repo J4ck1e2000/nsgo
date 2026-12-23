@@ -5895,8 +5895,6 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 || (n.keyframer != null && n.keyframer.isRunning() && n.keyframes.fades())
                 || (n.values != null && n.values.has(Animator.PROP_OPACITY))
                 || (n.appear != null && n.appear.property != LayoutTransition.SCALE);
-        // backgroundClip: text paints inside the glyphs of text views only.
-        l.clipText = l.clipText && n.view instanceof TextNode;
         l.apply(n.view, n.background, fading);
         followScale(n, Math.max(Math.abs(l.scaleX), Math.abs(l.scaleY)));
         if (!backdropAncestors.isEmpty()) {
@@ -8702,8 +8700,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             gradients[i] = g;
         }
         look.gradients = gradients;
-        look.clipText = Protocol.flag(in.readUnsignedByte(), 0);
-        if (Protocol.flag(in.readUnsignedByte(), 0)) {
+        int filterFlags = in.readUnsignedByte();
+        look.clipText = Protocol.flag(filterFlags, 1);
+        if (Protocol.flag(filterFlags, 0)) {
             look.colorMatrix = new float[20];
             for (int i = 0; i < 20; i++) look.colorMatrix[i] = in.readFloat();
         }

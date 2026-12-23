@@ -3463,12 +3463,12 @@ func writeDecor(w *writer, v *driver.ViewStyle) {
 			w.u32(uint32(s.Color))
 		}
 	}
-	// backgroundClip: text: the background fills a text's glyphs, not its box.
-	w.flags(e.BackgroundClipText)
 	// Filters: their color matrix, blur and widest drop shadow, the last
-	// of equals, which Android draws from Android 12.
+	// of equals, which Android draws from Android 12. Bit 1 carries
+	// backgroundClip: text so older prebuilt runtimes reading only bit 0
+	// stay in sync without an extra wire byte.
 	m, color, blur, shadows := driver.SplitFilters(e.Filters)
-	w.flags(color)
+	w.flags(color, e.BackgroundClipText)
 	if color {
 		w.floats(m[:]...)
 	}

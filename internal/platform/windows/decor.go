@@ -275,22 +275,75 @@ func (p *painter) gradientBrush(g *driver.GradientPaint, w, h float32) *comObjec
 	return brush
 }
 
-// textClipBrush returns the brush backgroundClip: text draws a view's
-// glyphs with: the first gradient that makes a brush, else its background
-// color. owned reports that the caller releases it.
-func (p *painter) textClipBrush(s *driver.ViewStyle, w, h float32) (brush *comObject, owned bool) {
-	if s.Effects == nil || !s.Effects.BackgroundClipText {
-		return nil, false
+// drawClippedTextBackground paints s's Background and stacked Gradients
+// (the first on top, including conic gradients) inside the visible glyphs
+// of text at (x, y), in the view's w by h box at world.
+func (p *painter) drawClippedTextBackground(world matrix, s *driver.ViewStyle, w, h float32, text drawnText, x, y float32) {
+	if s.Effects == nil || !s.Effects.BackgroundClipText || text == nil || w <= 0 || h <= 0 {
+		return
 	}
-	for i := range s.Effects.Gradients {
-		if b := p.gradientBrush(&s.Effects.Gradients[i], w, h); b != nil {
-			return b, true
+	hasBg := visible(s.Background)
+	grads := s.Effects.Gradients
+	if !hasBg && len(grads) == 0 {
+		return
+	}
+	// Fast path: opaque solid background with no gradients needs no offscreen composite.
+	if len(grads) == 0 && s.Background&0xff == 0xff {
+		text.drawClippedBackground(p, x, y, p.solid(s.Background))
+		return
+	}
+	var maskList, fillList *comObject
+	if failed(p.dc.call(dcCreateCommandList, uintptr(unsafe.Pointer(&maskList)))) {
+		return
+	}
+	defer maskList.release()
+	if failed(p.dc.call(dcCreateCommandList, uintptr(unsafe.Pointer(&fillList)))) {
+		return
+	}
+	defer fillList.release()
+
+	p.flatten(func() {
+		var target *comObject
+		p.dc.call(dcGetTarget, uintptr(unsafe.Pointer(&target)))
+		pushed, split, m, areas := p.pushed, p.split, p.m, p.areas
+
+		p.pushed, p.split, p.areas = nil, nil, nil
+		p.dc.call(dcSetTarget, maskList.ptr())
+		p.setTransform(identity)
+		text.drawClippedBackground(p, x, y, p.solid(driver.RGB(0)))
+		for len(p.pushed) > 0 {
+			p.pop()
 		}
+
+		p.pushed, p.split, p.areas = nil, nil, nil
+		p.dc.call(dcSetTarget, fillList.ptr())
+		p.setTransform(identity)
+		fillBox := box{w: w, h: h}
+		if hasBg {
+			p.fillBox(&fillBox, s.Background, nil)
+		}
+		p.drawGradients(&fillBox, grads)
+		for len(p.pushed) > 0 {
+			p.pop()
+		}
+
+		p.pushed, p.split, p.areas = pushed, split, areas
+		p.dc.call(dcSetTarget, target.ptr())
+		target.release()
+		p.m = m
+	})
+	if failed(maskList.call(commandListClose)) || failed(fillList.call(commandListClose)) {
+		return
 	}
-	if !visible(s.Background) {
-		return nil, false
+	c2 := &canvasPlayer{p: p}
+	e, out := c2.effect(&clsidComposite, compositeIn, maskList, fillList)
+	if out == nil {
+		return
 	}
-	return p.solid(s.Background), false
+	defer e.release()
+	defer out.release()
+	p.setTransform(world)
+	p.dc.call(dcDrawImage, out.ptr(), 0, 0, d2dInterpolationLinear, 0)
 }
 
 // drawGradients draws the gradients over the background, the first on

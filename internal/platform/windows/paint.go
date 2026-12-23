@@ -1248,12 +1248,7 @@ func (p *painter) drawContent(v *view, s *driver.ViewStyle, world matrix) {
 	}
 	if own && v.text != nil {
 		x, y := float32(v.content.Origin.X), float32(v.content.Origin.Y)
-		if brush, owned := p.textClipBrush(s, width, height); brush != nil {
-			v.text.drawClippedBackground(p, x, y, brush)
-			if owned {
-				brush.release()
-			}
-		}
+		p.drawClippedTextBackground(world, s, width, height, v.text, x, y)
 		selected := v.selEnd > v.selStart
 		tinted := v.animated.Has(driver.PropTextColor)
 		if !tinted || selected {

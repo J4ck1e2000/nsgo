@@ -95,8 +95,8 @@ type Style struct {
 	// style that sets Background and no Gradients replaces them, so press
 	// feedback shows.
 	Gradients []Gradient
-	// BackgroundClip draws Background and Gradients in the box, or only
-	// in the glyphs of the node's text.
+	// BackgroundClip draws Background and Gradients in the box, or (on Text
+	// views) only in the glyphs of the node's own text.
 	BackgroundClip BackgroundClip
 	CornerRadius   Points
 	// CornerRadii, when set, gives each corner its own radius instead of
@@ -634,8 +634,10 @@ type BackgroundClip uint8
 const (
 	// BackgroundClipBorderBox fills the node's box, as CSS's border-box.
 	BackgroundClipBorderBox BackgroundClip = iota + 1
-	// BackgroundClipText fills only the glyphs of the node's text: with a
-	// transparent text color a gradient becomes the text's color.
+	// BackgroundClipText fills only the glyphs of a Text node's own text:
+	// with a transparent text color a gradient becomes the text's color.
+	// Applies to Text views only; on non-Text views, Background and
+	// Gradients draw nothing rather than clipping onto descendant text.
 	BackgroundClipText
 )
 

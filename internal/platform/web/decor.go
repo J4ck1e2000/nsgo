@@ -19,7 +19,7 @@ import (
 // written again when the box changes size.
 
 // decorCSS appends the CSS of vs's shape and effects on a box of size; what is at CSS's initial value it leaves out. When vs.Glass is set and glassActive is true, the HTML-in-Canvas glass shader draws the refracted backdrop, tint and specular rim so CSS omits backdrop-filter and fallback rim; when glassActive is false, CSS falls back to backdrop-filter plus an inset rim.
-func decorCSS(c *cssText, vs *driver.ViewStyle, size driver.Size, glassActive, dark bool) {
+func decorCSS(c *cssText, vs *driver.ViewStyle, size driver.Size, kind driver.ViewKind, glassActive, dark bool) {
 	c.add("border-radius", webstyle.Radius(vs))
 	if vs.ContinuousCorners {
 		c.add("corner-shape", "squircle")
@@ -53,7 +53,7 @@ func decorCSS(c *cssText, vs *driver.ViewStyle, size driver.Size, glassActive, d
 	}
 	e := vs.Effects
 	if e != nil {
-		if len(e.Gradients) > 0 {
+		if len(e.Gradients) > 0 && !(e.BackgroundClipText && kind != driver.KindText) {
 			images := make([]string, len(e.Gradients))
 			for i := range e.Gradients {
 				images[i] = webstyle.Gradient(&e.Gradients[i], size)

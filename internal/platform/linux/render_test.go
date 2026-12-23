@@ -1066,3 +1066,124 @@ func TestDecorationZigzagAndWavyRendering(t *testing.T) {
 		t.Errorf("zigzag text underline drew only %d red pixels", redPixels)
 	}
 }
+
+func TestBackgroundClipTextRender(t *testing.T) {
+	if err := openLibs(); err != nil {
+		t.Skip(err)
+	}
+	w := &window{}
+	renderView := func(v *view, width, height int) (uintptr, int) {
+		t.Helper()
+		snap := gtkSnapshotNew()
+		w.snapshotView(v, snap)
+		node := gtkSnapshotFreeToNode(snap)
+		surface := cairoImageSurfaceCreate(0, int32(width), int32(height))
+		cr := cairoCreate(surface)
+		if node != 0 {
+			gskRenderNodeDraw(node, cr)
+		}
+		cairoSurfaceFlush(surface)
+		t.Cleanup(func() {
+			if node != 0 {
+				gskRenderNodeUnref(node)
+			}
+			cairoDestroy(cr)
+			cairoSurfaceDestroy(surface)
+		})
+		return cairoImageSurfaceGetData(surface), int(cairoImageSurfaceGetStride(surface))
+	}
+
+	textStyle := driver.TextStyle{
+		Font:  driver.Font{Family: "sans-serif", Size: 32, Weight: 700},
+		Color: 0, // transparent text so only clipped background shows
+	}
+	l := layoutText(t, w, &driver.AttributedText{Text: "MMMMMM", Style: textStyle}, driver.Auto)
+	t.Cleanup(l.Release)
+	vw := int(math.Ceil(float64(l.width))) + 20
+	vh := int(math.Ceil(float64(l.height))) + 20
+
+	t.Run("linear_gradient", func(t *testing.T) {
+		v := &view{
+			kind:    driver.KindText,
+			frame:   driver.Bounds{Size: driver.Size{Width: driver.Points(vw), Height: driver.Points(vh)}},
+			content: driver.Bounds{Origin: driver.Point{X: 10, Y: 10}, Size: driver.Size{Width: l.width, Height: l.height}},
+			style: &driver.ViewStyle{
+				Opacity: 1,
+				Effects: &driver.Effects{
+					BackgroundClipText: true,
+					Gradients: []driver.GradientPaint{{
+						Kind: driver.GradientLinear,
+						X0:   0, Y0: 0.5, X1: 1, Y1: 0.5,
+						Stops: []driver.GradientStop{
+							{Offset: 0, Color: driver.RGB(0xff0000)},
+							{Offset: 1, Color: driver.RGB(0x0000ff)},
+						},
+					}},
+				},
+			},
+			text: l,
+		}
+		data, stride := renderView(v, vw, vh)
+		if p := pixelAt(data, stride, 1, 1); p[3] != 0 {
+			t.Fatalf("padding corner alpha = %d, want 0", p[3])
+		}
+		left, right := -1, -1
+		for x := range vw {
+			for y := range vh {
+				if pixelAt(data, stride, x, y)[3] > 128 {
+					if left < 0 {
+						left = x
+					}
+					right = x
+				}
+			}
+		}
+		if left < 0 || right <= left {
+			t.Fatalf("glyph bounds = %d..%d, want non-empty", left, right)
+		}
+		var leftRed, rightBlue bool
+		for y := range vh {
+			pL := pixelAt(data, stride, left+2, y)
+			if pL[3] > 128 && pL[2] > 2*pL[0] {
+				leftRed = true
+			}
+			pR := pixelAt(data, stride, right-2, y)
+			if pR[3] > 128 && pR[0] > 2*pR[2] {
+				rightBlue = true
+			}
+		}
+		if !leftRed || !rightBlue {
+			t.Fatalf("linear gradient clipped text: leftRed=%v rightBlue=%v", leftRed, rightBlue)
+		}
+	})
+
+	t.Run("non_text_view_paints_nothing", func(t *testing.T) {
+		v := &view{
+			kind:  driver.KindView,
+			frame: driver.Bounds{Size: driver.Size{Width: 80, Height: 40}},
+			style: &driver.ViewStyle{
+				Opacity:    1,
+				Background: driver.RGB(0xff0000),
+				Effects: &driver.Effects{
+					BackgroundClipText: true,
+					Gradients: []driver.GradientPaint{{
+						Kind: driver.GradientLinear,
+						X1:   1,
+						Stops: []driver.GradientStop{
+							{Offset: 0, Color: driver.RGB(0x00ff00)},
+							{Offset: 1, Color: driver.RGB(0x0000ff)},
+						},
+					}},
+				},
+			},
+		}
+		data, stride := renderView(v, 80, 40)
+		for y := range 40 {
+			for x := range 80 {
+				if a := pixelAt(data, stride, x, y)[3]; a != 0 {
+					t.Fatalf("non-text view painted alpha=%d at (%d,%d), want 0", a, x, y)
+				}
+			}
+		}
+	})
+}

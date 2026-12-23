@@ -2607,24 +2607,29 @@ func viewCSS(c *cssText, vs *driver.ViewStyle, size driver.Size, kind driver.Vie
 	if vs.Hidden {
 		c.add("display", "none")
 	}
+	clipText := vs.Effects != nil && vs.Effects.BackgroundClipText
+	// BackgroundClipText applies to Text views only: non-Text views have no
+	// text of their own, so omit their background and gradients rather than
+	// clipping onto descendant text, matching native backends.
+	hideBg := clipText && kind != driver.KindText
 	switch {
 	case vs.Glass != driver.GlassNone && glassActive:
 		// The glass shader draws vs.Background as its tint.
 	case vs.Glass != driver.GlassNone:
 		c.add("background-color", webstyle.GlassFallbackTint(vs, dark))
-	default:
+	case !hideBg:
 		c.add("background-color", webstyle.Fill(vs.Background))
 	}
 	c.add("opacity", webstyle.Opacity(vs.Opacity))
 	c.add("transform", webstyle.Transform(vs.Transform))
 	c.add("transition", webstyle.Transition(webstyle.ViewTransition(vs)))
-	if e := vs.Effects; e != nil && e.BackgroundClipText {
+	if clipText && kind == driver.KindText {
 		// The background color and gradients fill only the glyphs, so a
 		// transparent text color shows the gradient.
 		c.add("background-clip", "text")
 		c.add("-webkit-background-clip", "text")
 	}
-	decorCSS(c, vs, size, glassActive, dark)
+	decorCSS(c, vs, size, kind, glassActive, dark)
 	border, colors := driver.All(vs.BorderWidth), driver.AllColors(vs.BorderColor)
 	if vs.Borders != (driver.Edges{}) {
 		border, colors = vs.Borders, vs.BorderColors

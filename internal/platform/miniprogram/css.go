@@ -34,7 +34,14 @@ func viewCSS(v *view, parent *view) string {
 	if vs.Hidden {
 		c.add("display", "none")
 	}
-	c.add("background-color", webstyle.Fill(vs.Background))
+	clipText := vs.Effects != nil && vs.Effects.BackgroundClipText
+	// BackgroundClipText applies to Text views only: non-Text views omit
+	// their background and gradients rather than clipping onto descendants,
+	// matching native backends.
+	hideBg := clipText && v.kind != driver.KindText
+	if !hideBg {
+		c.add("background-color", webstyle.Fill(vs.Background))
+	}
 	c.add("opacity", webstyle.Opacity(vs.Opacity))
 	c.add("transform", webstyle.Transform(vs.Transform))
 	if t := webstyle.Transition(webstyle.ViewTransition(vs)); t != "" {
@@ -60,11 +67,11 @@ func viewCSS(v *view, parent *view) string {
 		c.add("backface-visibility", "hidden")
 	}
 	if e := vs.Effects; e != nil {
-		if e.BackgroundClipText {
+		if clipText && v.kind == driver.KindText {
 			c.add("background-clip", "text")
 			c.add("-webkit-background-clip", "text")
 		}
-		if len(e.Gradients) > 0 {
+		if len(e.Gradients) > 0 && !hideBg {
 			images := make([]string, len(e.Gradients))
 			for i := range e.Gradients {
 				images[i] = webstyle.Gradient(&e.Gradients[i], v.frame.Size)
