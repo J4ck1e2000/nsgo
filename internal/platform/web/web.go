@@ -2040,7 +2040,7 @@ func (s *surface) mount(b *driver.MountBatch) {
 			s.windowCommand(it.Window())
 			continue
 		case driver.ItemBlockNative:
-			s.touch.blocked = it.ID != 0
+			s.setBlockNative(it.ID)
 			continue
 		case driver.ItemReleaseOffscreen:
 			if fn, ok := webReleaseOffscreens.Get(); ok {
