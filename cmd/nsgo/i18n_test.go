@@ -949,12 +949,74 @@ func TestLacksModule(t *testing.T) {
 		{"missing go.sum entry for module providing package github.com/yuin/goldmark (imported by github.com/nsgo-dev/nsgo/base/textview); to add:", true},
 		{"no required module provides package example.com/x; to add it:", true},
 		{"go: updates to go.mod needed; to update it:\n\tgo mod tidy", true},
+		{"module example.com/dep provides package example.com/dep and is replaced but not required; to add it:", true},
 		{"cannot find package \"fmtx\" in GOROOT", false},
 		{"", false},
 	} {
 		if got := lacksModule(c.err); got != c.want {
 			t.Errorf("lacksModule(%q) = %v, want %v", c.err, got, c.want)
 		}
+	}
+}
+
+// TestCatalogFirstRun writes an app's catalogs when the app already
+// imports its catalogs package and a module its go.mod lacks, with no
+// proxy to fetch from.
+func TestCatalogFirstRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a module")
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := os.ReadFile(filepath.Join(root, "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":          "module example.com/first\n\ngo 1.27.5\n\nrequire github.com/nsgo-dev/nsgo v0.0.0\n\nreplace github.com/nsgo-dev/nsgo => " + root + "\n\nreplace github.com/example/dep => ./dep\n",
+		"go.sum":          string(sum),
+		"app.go":          "package app\n\nimport (\n\t_ \"example.com/first/locales\"\n\t_ \"github.com/nsgo-dev/nsgo/i18n\"\n)\n",
+		"locales/en.yaml": "greeting: \"Hello, {name}!\"\n",
+		"locales/stub.go": "package locales\n",
+		"dep/go.mod":      "module github.com/example/dep\n\ngo 1.27.5\n",
+		"dep/dep.go":      "package dep\n\nfunc Hello() string { return \"hi\" }\n",
+	})
+	// Seed a tidy go.mod for the app's imports with the catalogs package a stub, as an app generated before its catalogs exist.
+	seed := exec.Command("go", "mod", "tidy")
+	seed.Dir = dir
+	seed.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+	if out, err := seed.CombinedOutput(); err != nil {
+		t.Fatalf("seed go mod tidy: %v\n%s", err, out)
+	}
+	if err := os.Remove(filepath.Join(dir, "locales", "stub.go")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{
+		"app.go": "package app\n\nimport (\n\t_ \"example.com/first/locales\"\n\t_ \"github.com/example/dep\"\n\t_ \"github.com/nsgo-dev/nsgo/i18n\"\n)\n",
+	})
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	p := &project{Dir: dir}
+	p.I18n.Dir, p.I18n.Source = filepath.Join(dir, "locales"), "en"
+	ctx := context.Background()
+	if err := p.prepareCatalogs(ctx, false, "."); err != nil {
+		t.Fatalf("first prepareCatalogs: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "locales", genFile)); err != nil {
+		t.Fatalf("catalog_gen.go not written: %v", err)
+	}
+	if err := p.prepareCatalogs(ctx, true, "."); err != nil {
+		t.Fatalf("check after writing: %v", err)
+	}
+	mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mod), "github.com/example/dep") {
+		t.Errorf("go.mod lacks the third-party module:\n%s", mod)
 	}
 }
 

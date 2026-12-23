@@ -93,20 +93,51 @@ func goPackages(ctx context.Context, dir string, deps bool, tags []string, pkgs 
 	return list, nil
 }
 
-// appPackages is goPackages of patterns in the app's directory, with their dependencies, under the app's tags. When one comes from a module the app's go.mod or go.sum lacks, as after pasting an app that imports ui into a new module, it runs go mod tidy and lists them again, so the build that follows finds them.
+// appPackages is goPackages of patterns in the app's directory, with their dependencies, under the app's tags. When one comes from a module the app's go.mod or go.sum lacks, as after pasting an app that imports ui into a new module, it runs go mod tidy and lists them again, so the build that follows finds them. It waits to tidy while the app imports a catalog package the tool has yet to write, since tidy cannot resolve that package until its catalog_gen.go exists.
 func (p *project) appPackages(ctx context.Context, patterns ...string) ([]goPackage, error) {
 	tags, err := goTags(ctx, p, nil)
 	if err != nil {
 		return nil, err
 	}
 	pkgs, err := goPackages(ctx, p.Dir, true, tags, patterns...)
-	if err != nil || !slices.ContainsFunc(pkgs, func(g goPackage) bool { return lacksModule(g.err) }) {
+	if err != nil || p.pendingCatalogs(pkgs) || !slices.ContainsFunc(pkgs, func(g goPackage) bool { return lacksModule(g.err) }) {
 		return pkgs, err
 	}
 	if err := p.tidy(ctx); err != nil {
 		return nil, err
 	}
 	return goPackages(ctx, p.Dir, true, tags, patterns...)
+}
+
+// pendingCatalogs reports whether pkgs import a catalog package of the
+// app's module that the tool has yet to write. go list reports such a
+// package as lacking a module because its directory holds only catalogs.
+func (p *project) pendingCatalogs(pkgs []goPackage) bool {
+	return slices.ContainsFunc(pkgs, func(g goPackage) bool {
+		return lacksModule(g.err) && p.catalogDir(g.importPath) != ""
+	})
+}
+
+// catalogDir returns the directory in the app's module of the package
+// importPath, when it holds catalogs.
+func (p *project) catalogDir(importPath string) string {
+	root := moduleRootOf(p.Dir)
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		return ""
+	}
+	mod, err := importPathOf(root)
+	if err != nil {
+		return ""
+	}
+	rel, ok := strings.CutPrefix(importPath, mod+"/")
+	if !ok {
+		return ""
+	}
+	dir := filepath.Join(root, filepath.FromSlash(rel))
+	if !hasCatalogs(dir) {
+		return ""
+	}
+	return dir
 }
 
 // nsgoModule is NSGo's module path.
@@ -128,7 +159,7 @@ func (p *project) tidy(ctx context.Context) error {
 // module's go.mod or go.sum lacks what provides it.
 func lacksModule(err string) bool {
 	return strings.Contains(err, "missing go.sum entry") || strings.Contains(err, "no required module provides package") ||
-		strings.Contains(err, "updates to go.mod needed")
+		strings.Contains(err, "updates to go.mod needed") || strings.Contains(err, "is replaced but not required")
 }
 
 // catalogCanImport applies Go's module import-path rule: the last internal
@@ -348,6 +379,15 @@ func (p *project) prepareCatalogs(ctx context.Context, check bool, patterns ...s
 		patterns = []string{"./..."}
 	}
 	pkgs, err := p.appPackages(ctx, patterns...)
+	if err != nil {
+		return err
+	}
+	wrote, err := p.writeCatalogs(ctx, pkgs, check)
+	if err != nil || !wrote {
+		return err
+	}
+	// The catalogs now resolve, so list again: go mod tidy adds the modules they import, and those packages may supply catalogs of their own.
+	pkgs, err = p.appPackages(ctx, patterns...)
 	if err != nil {
 		return err
 	}
