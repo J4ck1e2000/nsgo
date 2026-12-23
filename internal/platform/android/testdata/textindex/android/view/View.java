@@ -11,6 +11,7 @@ public class View {
     }
 
     public Context getContext() { return context; }
+    public Object getBackground() { return null; }
     public final int getWidth() { return 0; }
     public final int getHeight() { return 0; }
     public final ViewParent getParent() { return null; }

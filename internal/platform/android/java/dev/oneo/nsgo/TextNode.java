@@ -350,7 +350,7 @@ class TextNode extends BoundedLayout {
                 canvas.save();
                 clipShown(canvas, shownHeight);
             }
-            if (Box.clipsBackgroundToText(this)) {
+            if (getBackground() instanceof BackgroundClipText) {
                 drawClippedBackground(canvas);
             }
             drawBackgrounds(canvas);
@@ -395,7 +395,7 @@ class TextNode extends BoundedLayout {
         drawCoverage(canvas);
         canvas.save();
         canvas.translate(-x, -y);
-        Box.drawClippedBackground(this, canvas);
+        ((BackgroundClipText) getBackground()).drawClippedBackground(canvas);
         canvas.restore();
         canvas.restoreToCount(layer);
     }

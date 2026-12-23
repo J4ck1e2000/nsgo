@@ -23,6 +23,7 @@ func TestBoxRimMatchesDriver(t *testing.T) {
 		"java/dev/oneo/nsgo/Shape.java",
 		"java/dev/oneo/nsgo/Look.java",
 		"java/dev/oneo/nsgo/Box.java",
+		"java/dev/oneo/nsgo/BackgroundClipText.java",
 	}
 	if err := filepath.WalkDir("testdata/box", func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".java") {

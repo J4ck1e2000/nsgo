@@ -24,7 +24,7 @@ import android.view.View;
  * its corners. GradientDrawable keeps the corners and the fill only to give
  * the view its outline for elevation shadows. Overflow clips only the body of the view: begin/end draw its outer decoration around that clip.
  */
-final class Box extends GradientDrawable {
+final class Box extends GradientDrawable implements BackgroundClipText {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final Path ring = new Path();
@@ -556,25 +556,14 @@ final class Box extends GradientDrawable {
      * same all round, else the ring between the box and the padding box,
      * each side filling its part, as CSS joins sides that differ.
      */
-    /** Whether backgroundClip: text paints view's background and gradients inside its text's glyphs. */
-    static boolean clipsBackgroundToText(View view) {
-        Box box = background(view);
-        return box != null && box.look.clipText;
-    }
-
     private static Paint srcIn;
 
     /**
      * Draws the box's background and gradients inside the glyphs already in canvas, in view
      * coordinates: the layer composites over the glyphs with SRC_IN, so only their coverage keeps.
      */
-    static void drawClippedBackground(View view, Canvas canvas) {
-        Box box = background(view);
-        if (box == null) return;
-        box.drawClippedBackground(canvas);
-    }
-
-    private void drawClippedBackground(Canvas canvas) {
+    @Override
+    public void drawClippedBackground(Canvas canvas) {
         if (!look.clipText || ((look.background >>> 24) == 0 && look.gradients.length == 0)) return;
         Rect b = getBounds();
         float w = b.width(), h = b.height();

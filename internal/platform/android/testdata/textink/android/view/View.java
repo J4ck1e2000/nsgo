@@ -15,6 +15,7 @@ public class View {
     }
 
     public Context getContext() { return context; }
+    public Object getBackground() { return null; }
     public int getWidth() { return width; }
     public int getHeight() { return height; }
     public Object getParent() { return parent; }

@@ -19,7 +19,9 @@ func runJavaAlgorithm(t *testing.T, fixture, class string, input []byte, sources
 	for _, source := range sources {
 		args = append(args, filepath.Join("java", "dev", "oneo", "nsgo", source+".java"))
 		if source == "TextNode" {
-			args = append(args, filepath.Join("testdata", "textbase", "BoundedLayout.java"))
+			args = append(args,
+				filepath.Join("testdata", "textbase", "BoundedLayout.java"),
+				filepath.Join("java", "dev", "oneo", "nsgo", "BackgroundClipText.java"))
 		}
 	}
 	if err := filepath.WalkDir(filepath.Join("testdata", fixture), func(path string, entry fs.DirEntry, err error) error {
