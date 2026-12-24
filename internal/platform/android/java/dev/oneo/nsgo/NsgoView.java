@@ -9385,7 +9385,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             look.dropShadow.blur = in.readFloat() * density;
             look.dropShadow.color = Text.argb(in.readInt());
         }
-        if (in.readUnsignedByte() != 0) {
+        if (engine != null && engine.hasFeature(Protocol.FEAT_CLIP_PATH) && in.readUnsignedByte() != 0) {
             // Insets and radii in pixels, the fractions as they are.
             float[] c = new float[12];
             for (int i = 0; i < 12; i++) c[i] = in.readFloat() * (i >= 4 && i < 8 ? 1 : density);
