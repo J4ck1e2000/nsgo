@@ -261,7 +261,9 @@ const (
 type sizingMode uint8
 
 const (
-	// contentSize ignores the node's size styles: it is sized by content.
+	// contentSize ignores the node's preferred size styles, clamping the
+	// content size by its min and max sizes unless ignoreSizeConstraints is
+	// set.
 	contentSize sizingMode = iota
 	// inherentSize applies the node's size styles.
 	inherentSize
@@ -295,6 +297,9 @@ type layoutInput struct {
 	runMode                       runMode
 	sizingMode                    sizingMode
 	axis                          requestedAxis
+	// ignoreSizeConstraints measures content ignoring its min and max sizes:
+	// an intrinsic size measurement, or a flex item's flex base size.
+	ignoreSizeConstraints bool
 }
 
 var hiddenInput = layoutInput{
