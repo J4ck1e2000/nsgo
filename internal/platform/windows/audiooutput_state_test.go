@@ -542,13 +542,19 @@ func TestWASAPILoopConcurrentPositionPollingNoDroppedRenders(t *testing.T) {
 	var stopPoll atomic.Bool
 	var pollWG sync.WaitGroup
 	var pollCount atomic.Int64
+	pollStarted := make(chan struct{})
 	pollWG.Go(func() {
 		var lastFrames int64
 		var lastAt time.Time
+		first := true
 		ticker := time.NewTicker(time.Millisecond)
 		defer ticker.Stop()
 		for !stopPoll.Load() {
 			f, at := pos.load()
+			if first {
+				first = false
+				close(pollStarted)
+			}
 			pollCount.Add(1)
 			if f < lastFrames {
 				t.Errorf("Position frames regressed: %d < %d", f, lastFrames)
@@ -562,6 +568,16 @@ func TestWASAPILoopConcurrentPositionPollingNoDroppedRenders(t *testing.T) {
 			<-ticker.C
 		}
 	})
+
+	// Wait until the poller has performed its first Position load so it cannot
+	// miss every quantum and leave pollCount at zero.
+	select {
+	case <-pollStarted:
+	case <-time.After(5 * time.Second):
+		stopPoll.Store(true)
+		pollWG.Wait()
+		t.Fatal("position poller did not start")
+	}
 
 	// Signal each auto-reset bufferEvent and wait for its render; interleave
 	// concurrent no-op Start commands to exercise waitObject0+1 + len(cmdCh)>0.
