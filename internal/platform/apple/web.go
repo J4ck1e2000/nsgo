@@ -139,7 +139,7 @@ func loadWebKit() {
 		}
 	}
 	classWebHandler = RegisterClass("NsgoWebHandler", Class("NSObject"), protocols,
-		[]objc.MethodDef{
+		append(webPointerLock(), []objc.MethodDef{
 			{Cmd: sel("webView:didStartProvisionalNavigation:"), Fn: func(self objc.ID, _ objc.SEL, _, navigation objc.ID) {
 				if w := webHandlers[self]; w != nil {
 					w.terminated = false
@@ -430,7 +430,7 @@ func loadWebKit() {
 					w.download(d, dl)
 				}
 			}},
-		})
+		}...))
 }
 
 func appleWebCancellation(domain string, code int) bool {
