@@ -1710,6 +1710,14 @@ func TestRunTestsRejectsMultiplePatternsWithTargetAndFuzz(t *testing.T) {
 	if err := runTests(t.Context(), nil, testOptions{target: "web", patterns: []string{"./a", "./b"}}); err == nil || !strings.Contains(err.Error(), "one directory, not several package patterns") {
 		t.Errorf("multi-pattern -target: %v", err)
 	}
+	for _, pattern := range []string{"./...", "...", "./sub/..."} {
+		for _, target := range []string{"web", "linux"} {
+			err := runTests(t.Context(), nil, testOptions{target: target, patterns: []string{pattern}})
+			if err == nil || !strings.Contains(err.Error(), "-target takes one package or directory") || !strings.Contains(err.Error(), pattern) {
+				t.Errorf("target %q pattern %q: %v, want an explicit -target package pattern error", target, pattern, err)
+			}
+		}
+	}
 	if err := runTests(t.Context(), nil, testOptions{patterns: []string{"./a", "./b"}, args: []string{"-fuzz", "FuzzX"}}); err == nil || !strings.Contains(err.Error(), "-fuzz runs one package") {
 		t.Errorf("multi-pattern -fuzz: %v", err)
 	}
@@ -1722,6 +1730,9 @@ func TestRunTestsRejectsMultiplePatternsWithTargetAndFuzz(t *testing.T) {
 		want string
 	}{
 		{[]string{"test", "-target", "web", "./a", "./b"}, "one directory, not several package patterns"},
+		{[]string{"test", "-target", "linux", "./..."}, "-target takes one package or directory"},
+		{[]string{"test", "-target", "linux", "..."}, "-target takes one package or directory"},
+		{[]string{"test", "-target", "linux", "./sub/..."}, "-target takes one package or directory"},
 		{[]string{"test", "./a", "./b", "-fuzz", "FuzzX"}, "-fuzz runs one package"},
 	} {
 		cmd := exec.CommandContext(t.Context(), exe, append([]string{"-test.run=^TestCLIProcess$", "--"}, tc.args...)...)
