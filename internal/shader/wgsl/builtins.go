@@ -201,9 +201,6 @@ func selectFunc(c *checker, args []value, pos int, out *[]shaderir.Stmt) value {
 	case cond.t.boolVector() && t.k == kVec && t.n == cond.t.n:
 		f, tv := c.reuse(vals[0], out), c.reuse(vals[1], out)
 		cv := c.reuse(cond, out)
-		if t.elem == kF32 {
-			return value{t: t, e: builtinCall(shaderir.Mix, t, c.ir(f), c.ir(tv), c.ir(cv))}
-		}
 		var comps []shaderir.Expr
 		for i := range t.n {
 			pick := mk(shaderir.Expr{Type: shaderir.Binary, Op: shaderir.GreaterThanOp, Exprs: []shaderir.Expr{component(c.ir(cv), i, cv.t), floatNumber(0.5)}}, tBool)

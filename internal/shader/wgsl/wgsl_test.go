@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/shader/wgsl"
+	"github.com/nsgo-dev/nsgo/internal/shaderir"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/glsl"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/hlsl"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/msl"
@@ -646,5 +647,73 @@ fn shade(uv: vec2f) -> vec4f {
 	}
 	if strings.Contains(glslFrag, "F0(l0)[0]") || strings.Contains(hlslFrag, "F0(l0)).v[0]") {
 		t.Errorf("array assignment duplicated function call")
+	}
+}
+
+// A select over an f32 vector with a bool-vector condition chooses each
+// component on its own; lowering it to mix interpolates with 0/1 and is
+// wrong for infinity, NaN, and large values (issue 5629).
+func TestSelectFloatVectorIsPerComponent(t *testing.T) {
+	const src = `fn pick(a: vec2f, b: vec2f, c: vec2<bool>) -> vec2f { return select(a, b, c); }
+fn shade(uv: vec2f) -> vec4f {
+	let a = pick(uv, uv + vec2f(1.0), vec2<bool>(true, false));
+	return vec4f(a, 0.0, 1.0);
+}`
+	p, err := wgsl.Compile(src)
+	if err != nil {
+		t.Fatalf("wgsl.Compile: %v", err)
+	}
+	selections, mixes := 0, 0
+	var visitExpr func(shaderir.Expr)
+	visitExpr = func(e shaderir.Expr) {
+		switch e.Type {
+		case shaderir.Selection:
+			selections++
+		case shaderir.BuiltinFuncExpr:
+			if e.BuiltinFunc == shaderir.Mix {
+				mixes++
+			}
+		}
+		for _, sub := range e.Exprs {
+			visitExpr(sub)
+		}
+	}
+	var visitBlock func(*shaderir.Block)
+	visitBlock = func(b *shaderir.Block) {
+		if b == nil {
+			return
+		}
+		for _, s := range b.Stmts {
+			for _, e := range s.Exprs {
+				visitExpr(e)
+			}
+			for _, sub := range s.Blocks {
+				visitBlock(sub)
+			}
+		}
+	}
+	visitBlock(p.IR.FragmentFunc.Block)
+	for _, f := range p.IR.Funcs {
+		visitBlock(f.Block)
+	}
+	if selections != 2 {
+		t.Errorf("IR has %d selections, want 2 per-component selections", selections)
+	}
+	if mixes != 0 {
+		t.Errorf("IR has %d mix calls, want none", mixes)
+	}
+	for lang, out := range map[string]string{
+		"msl":  msl.Fragment(p.IR, "f"),
+		"glsl": glsl.Fragment(p.IR, "f", glsl.Options{Block: "U"}),
+		"hlsl": hlsl.Fragment(p.IR, "f", 0, 1),
+	} {
+		for _, bad := range []string{"mix(", "lerp("} {
+			if strings.Contains(out, bad) {
+				t.Errorf("%s emitted %q for float vector select:\n%s", lang, bad, out)
+			}
+		}
+		if !strings.Contains(out, "?") || !strings.Contains(out, ":") {
+			t.Errorf("%s has no per-component ternary selection:\n%s", lang, out)
+		}
 	}
 }
