@@ -316,7 +316,7 @@ func (d *Device) invalidate(reason DeviceLostReason, msg string) {
 		}
 	}
 	for _, cp := range d.retainedComputePipelines {
-		if cp == nil || cp.closed || !cp.retained {
+		if cp == nil || cp.closed.Load() || !cp.retained {
 			continue
 		}
 		for _, l := range cp.desc.Layouts {
@@ -340,13 +340,13 @@ func (d *Device) invalidate(reason DeviceLostReason, msg string) {
 		for _, e := range bg.entries {
 			if e.Buffer != nil {
 				hasBound = true
-				if e.Buffer.closed || !e.Buffer.retained {
+				if e.Buffer.closed.Load() || !e.Buffer.retained {
 					return false
 				}
 			}
 			if e.Texture != nil {
 				hasBound = true
-				if e.Texture.closed || !e.Texture.retained {
+				if e.Texture.closed.Load() || !e.Texture.retained {
 					return false
 				}
 			}
@@ -589,7 +589,7 @@ func (d *Device) completeTextureSource(ev *driver.GPUEvent) {
 	if req.restoreTex != nil {
 		tex := req.restoreTex
 		if ev.ErrorCode != 0 || ev.ImageError != "" || ev.Message != "" {
-			if tex.dev == d && tex.epoch == d.generation {
+			if tex.dev.Load() == d && tex.epoch.Load() == d.generation {
 				tex.restorePending = false
 			}
 			return
@@ -597,8 +597,8 @@ func (d *Device) completeTextureSource(ev *driver.GPUEvent) {
 		if !d.alive() {
 			return
 		}
-		if tex.closed || tex.dev != d || tex.epoch != d.generation || tex.id != req.id {
-			if tex.closed {
+		if tex.closed.Load() || tex.dev.Load() != d || tex.epoch.Load() != d.generation || tex.id != req.id {
+			if tex.closed.Load() {
 				d.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpDestroyTexture, ID: req.id})
 				d.flushOpsOnly()
 			}
@@ -664,14 +664,14 @@ func (d *Device) completeTextureSource(ev *driver.GPUEvent) {
 		retainedSrc = &cp
 	}
 	tex := &Texture{
-		dev:         d,
 		id:          req.id,
-		epoch:       d.generation,
 		desc:        finalDesc,
 		retained:    retained,
 		retainedIdx: -1,
 		source:      retainedSrc,
 	}
+	tex.dev.Store(d)
+	tex.epoch.Store(d.generation)
 	tex.cleanup = d.bindCleanup(req.cx, tex)
 	if retained {
 		keepRetained(&d.retainedMu, &d.retainedTextures, tex)
@@ -756,6 +756,38 @@ func unbind(remove *func()) {
 	if f := *remove; f != nil {
 		*remove = nil
 		f()
+	}
+}
+
+// closeHooks holds the functions a handle's OnClose registered, which run once, when the handle's closed flag first turns true.
+type closeHooks struct {
+	mu  sync.Mutex
+	fns []func()
+}
+
+// add registers fn, or runs it at once when closed is already set, so a hook registered while the handle closes on another goroutine runs exactly once either way.
+func (h *closeHooks) add(closed *atomic.Bool, fn func()) {
+	if fn == nil {
+		return
+	}
+	h.mu.Lock()
+	if closed.Load() {
+		h.mu.Unlock()
+		fn()
+		return
+	}
+	h.fns = append(h.fns, fn)
+	h.mu.Unlock()
+}
+
+// run calls the registered functions in order and forgets them; the caller has set closed first.
+func (h *closeHooks) run() {
+	h.mu.Lock()
+	fns := h.fns
+	h.fns = nil
+	h.mu.Unlock()
+	for _, fn := range fns {
+		fn()
 	}
 }
 
@@ -1057,10 +1089,12 @@ func (d *Device) CacheStats() PipelineCacheStats {
 // --- Retained GPU resources ---
 
 // Buffer is a retained GPU vertex, index, uniform, or storage buffer.
+//
+// Valid, Epoch, Closed and OnClose may be called from any goroutine, concurrently with Close and with a device loss or restore on the engine goroutine.
 type Buffer struct {
-	dev         *Device
+	dev         atomic.Pointer[Device]
 	id          driver.GPUID
-	epoch       uint32
+	epoch       atomic.Uint32
 	label       string
 	size        uint64
 	usage       BufferUsage
@@ -1068,7 +1102,8 @@ type Buffer struct {
 	retainedIdx int
 	shadow      []byte
 	cleanup     func()
-	closed      bool
+	closed      atomic.Bool
+	onClose     closeHooks
 }
 
 func (b *Buffer) retainedSlot() *int { return &b.retainedIdx }
@@ -1081,12 +1116,30 @@ func (b *Buffer) Epoch() uint32 {
 	if b == nil {
 		return 0
 	}
-	return b.epoch
+	return b.epoch.Load()
 }
 
 // Valid reports whether b is open and bound to a live device at its current epoch.
 func (b *Buffer) Valid() bool {
-	return b != nil && !b.closed && b.dev != nil && b.dev.alive() && b.epoch == b.dev.generation
+	if b == nil || b.closed.Load() {
+		return false
+	}
+	dev := b.dev.Load()
+	return dev != nil && dev.alive() && b.epoch.Load() == dev.generation
+}
+
+// Closed reports whether b is released for good: closed, or detached by a device loss that does not retain it. A retained buffer stays open from a device loss to its restore, while Valid reports false.
+func (b *Buffer) Closed() bool { return b == nil || b.closed.Load() }
+
+// OnClose registers fn to run once when b is released for good, on the goroutine that releases it, or at once when b is already released. A retained buffer's device loss and restore do not run it.
+func (b *Buffer) OnClose(fn func()) {
+	if b == nil {
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	b.onClose.add(&b.closed, fn)
 }
 
 // Size returns the buffer's byte length.
@@ -1096,35 +1149,33 @@ func (b *Buffer) Size() uint64 { return b.size }
 func (b *Buffer) Usage() BufferUsage { return b.usage }
 
 func (b *Buffer) detachOnLost() {
-	if b == nil || b.closed {
+	if b == nil || b.closed.Swap(true) {
 		return
 	}
-	b.closed = true
 	b.shadow = nil
-	b.dev = nil
+	b.dev.Store(nil)
 	unbind(&b.cleanup)
+	b.onClose.run()
 }
 
 // Close releases the buffer immediately. Safe to call more than once.
 func (b *Buffer) Close() error {
-	if b == nil || b.closed {
+	if b == nil || b.closed.Swap(true) {
 		return nil
 	}
-	b.closed = true
 	b.shadow = nil
 	unbind(&b.cleanup)
-	dev := b.dev
-	b.dev = nil
-	if dev != nil {
+	if dev := b.dev.Swap(nil); dev != nil {
 		if b.retained {
 			forgetRetained(&dev.retainedMu, &dev.retainedBuffers, b)
 		} else {
 			dev.untrackEphemeral(b)
 		}
-		if dev.alive() && b.epoch == dev.generation {
+		if dev.alive() && b.epoch.Load() == dev.generation {
 			dev.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpDestroyBuffer, ID: b.id})
 		}
 	}
+	b.onClose.run()
 	return nil
 }
 
@@ -1158,10 +1209,12 @@ type textureSubresourceShadow struct {
 const maxSourceShadowOverlays = 64
 
 // Texture is a retained GPU 2D, cube, array, or depth texture.
+//
+// Valid, Epoch, Closed and OnClose may be called from any goroutine, concurrently with Close and with a device loss or restore on the engine goroutine.
 type Texture struct {
-	dev            *Device
+	dev            atomic.Pointer[Device]
 	id             driver.GPUID
-	epoch          uint32
+	epoch          atomic.Uint32
 	desc           TextureDesc
 	retained       bool
 	retainedIdx    int
@@ -1169,7 +1222,8 @@ type Texture struct {
 	source         *core.ImageSource
 	restorePending bool
 	cleanup        func()
-	closed         bool
+	closed         atomic.Bool
+	onClose        closeHooks
 	// external marks a texture from ImportTexture, which is only sampled.
 	external bool
 }
@@ -1611,51 +1665,67 @@ func (t *Texture) Epoch() uint32 {
 	if t == nil {
 		return 0
 	}
-	return t.epoch
+	return t.epoch.Load()
 }
 
 // Valid reports whether t is open and bound to a live device at its current epoch.
 func (t *Texture) Valid() bool {
-	return t != nil && !t.closed && t.dev != nil && t.dev.alive() && t.epoch == t.dev.generation
+	if t == nil || t.closed.Load() {
+		return false
+	}
+	dev := t.dev.Load()
+	return dev != nil && dev.alive() && t.epoch.Load() == dev.generation
+}
+
+// Closed reports whether t is released for good: closed, or detached by a device loss that does not retain it. A retained texture stays open from a device loss to its restore, while Valid reports false.
+func (t *Texture) Closed() bool { return t == nil || t.closed.Load() }
+
+// OnClose registers fn to run once when t is released for good, on the goroutine that releases it, or at once when t is already released. A retained texture's device loss and restore do not run it.
+func (t *Texture) OnClose(fn func()) {
+	if t == nil {
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	t.onClose.add(&t.closed, fn)
 }
 
 // Desc returns the texture's descriptor.
 func (t *Texture) Desc() TextureDesc { return t.desc }
 
 func (t *Texture) detachOnLost() {
-	if t == nil || t.closed {
+	if t == nil || t.closed.Swap(true) {
 		return
 	}
-	t.closed = true
 	t.shadow = nil
 	t.source = nil
 	t.restorePending = false
-	t.dev = nil
+	t.dev.Store(nil)
 	unbind(&t.cleanup)
+	t.onClose.run()
 }
 
 // Close releases the texture immediately.
 func (t *Texture) Close() error {
-	if t == nil || t.closed {
+	if t == nil || t.closed.Swap(true) {
 		return nil
 	}
-	t.closed = true
 	t.shadow = nil
 	t.source = nil
 	t.restorePending = false
 	unbind(&t.cleanup)
-	dev := t.dev
-	t.dev = nil
-	if dev != nil {
+	if dev := t.dev.Swap(nil); dev != nil {
 		if t.retained {
 			forgetRetained(&dev.retainedMu, &dev.retainedTextures, t)
 		} else {
 			dev.untrackEphemeral(t)
 		}
-		if dev.alive() && t.epoch == dev.generation {
+		if dev.alive() && t.epoch.Load() == dev.generation {
 			dev.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpDestroyTexture, ID: t.id})
 		}
 	}
+	t.onClose.run()
 	return nil
 }
 
@@ -1913,10 +1983,12 @@ func (g *BindGroup) Close() error {
 }
 
 // Pipeline is an immutable vertex+fragment GPU render pipeline.
+//
+// Valid, Ready, Epoch, Closed and OnClose may be called from any goroutine, concurrently with Close and with a device loss or restore on the engine goroutine.
 type Pipeline struct {
 	dev          atomic.Pointer[Device]
 	id           driver.GPUID
-	epoch        uint32
+	epoch        atomic.Uint32
 	desc         PipelineDesc
 	cacheKey     string
 	retained     bool
@@ -1929,6 +2001,7 @@ type Pipeline struct {
 	compileErr   error
 	cleanup      func()
 	closed       atomic.Bool
+	onClose      closeHooks
 }
 
 func (p *Pipeline) retainedSlot() *int { return &p.retainedIdx }
@@ -1962,7 +2035,7 @@ func (p *Pipeline) Epoch() uint32 {
 	if p == nil {
 		return 0
 	}
-	return p.epoch
+	return p.epoch.Load()
 }
 
 // Valid reports whether p is open and bound to a live device at its current epoch.
@@ -1971,7 +2044,21 @@ func (p *Pipeline) Valid() bool {
 		return false
 	}
 	dev := p.dev.Load()
-	return dev != nil && dev.alive() && p.epoch == dev.generation
+	return dev != nil && dev.alive() && p.epoch.Load() == dev.generation
+}
+
+// Closed reports whether p is released for good: closed, or detached by a device loss that does not retain it. A retained pipeline stays open from a device loss to its restore, while Valid reports false.
+func (p *Pipeline) Closed() bool { return p == nil || p.closed.Load() }
+
+// OnClose registers fn to run once when p is released for good, on the goroutine that releases it, or at once when p is already released. A retained pipeline's device loss and restore do not run it.
+func (p *Pipeline) OnClose(fn func()) {
+	if p == nil {
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	p.onClose.add(&p.closed, fn)
 }
 
 // Ready reports whether p has finished compiling (for asynchronous precompilation) and is valid for binding in a RenderPass.
@@ -2019,6 +2106,7 @@ func (p *Pipeline) detachOnLost() {
 	p.dev.Store(nil)
 	unbind(&p.cleanup)
 	p.finishAsync(nil, Error{Code: ErrDeviceLost, Message: "device was lost or pipeline closed during compilation"})
+	p.onClose.run()
 }
 
 // Close releases the pipeline immediately.
@@ -2036,12 +2124,13 @@ func (p *Pipeline) Close() error {
 		} else {
 			dev.untrackEphemeral(p)
 		}
-		if wasReady && dev.alive() && p.epoch == dev.generation {
+		if wasReady && dev.alive() && p.epoch.Load() == dev.generation {
 			dev.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpDestroyPipeline, ID: p.id})
 		}
 		dev.untrackAsyncPipeline(p)
 	}
 	p.finishAsync(nil, Error{Code: ErrDeviceLost, Message: "device was lost or pipeline closed during compilation"})
+	p.onClose.run()
 	return nil
 }
 
@@ -2184,16 +2273,19 @@ func (d *Device) CreateTimestampQuery(cx *core.Scope, label string) (*TimestampQ
 }
 
 // ComputePipeline is an immutable GPU compute shader pipeline.
+//
+// Valid, Epoch, Closed and OnClose may be called from any goroutine, concurrently with Close and with a device loss or restore on the engine goroutine.
 type ComputePipeline struct {
-	dev         *Device
+	dev         atomic.Pointer[Device]
 	id          driver.GPUID
-	epoch       uint32
+	epoch       atomic.Uint32
 	desc        ComputePipelineDesc
 	cacheKey    string
 	retained    bool
 	retainedIdx int
 	cleanup     func()
-	closed      bool
+	closed      atomic.Bool
+	onClose     closeHooks
 }
 
 func (p *ComputePipeline) retainedSlot() *int { return &p.retainedIdx }
@@ -2214,44 +2306,60 @@ func (p *ComputePipeline) Epoch() uint32 {
 	if p == nil {
 		return 0
 	}
-	return p.epoch
+	return p.epoch.Load()
 }
 
 // Valid reports whether p is open and bound to a live device at its current epoch.
 func (p *ComputePipeline) Valid() bool {
-	return p != nil && !p.closed && p.dev != nil && p.dev.alive() && p.epoch == p.dev.generation
+	if p == nil || p.closed.Load() {
+		return false
+	}
+	dev := p.dev.Load()
+	return dev != nil && dev.alive() && p.epoch.Load() == dev.generation
+}
+
+// Closed reports whether p is released for good: closed, or detached by a device loss that does not retain it. A retained compute pipeline stays open from a device loss to its restore, while Valid reports false.
+func (p *ComputePipeline) Closed() bool { return p == nil || p.closed.Load() }
+
+// OnClose registers fn to run once when p is released for good, on the goroutine that releases it, or at once when p is already released. A retained compute pipeline's device loss and restore do not run it.
+func (p *ComputePipeline) OnClose(fn func()) {
+	if p == nil {
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	p.onClose.add(&p.closed, fn)
 }
 
 func (p *ComputePipeline) detachOnLost() {
-	if p == nil || p.closed {
+	if p == nil || p.closed.Swap(true) {
 		return
 	}
-	p.closed = true
 	p.desc = ComputePipelineDesc{}
-	p.dev = nil
+	p.dev.Store(nil)
 	unbind(&p.cleanup)
+	p.onClose.run()
 }
 
 // Close releases the compute pipeline immediately. Safe to call more than once.
 func (p *ComputePipeline) Close() error {
-	if p == nil || p.closed {
+	if p == nil || p.closed.Swap(true) {
 		return nil
 	}
-	p.closed = true
 	p.desc = ComputePipelineDesc{}
 	unbind(&p.cleanup)
-	dev := p.dev
-	p.dev = nil
-	if dev != nil {
+	if dev := p.dev.Swap(nil); dev != nil {
 		if p.retained {
 			forgetRetained(&dev.retainedMu, &dev.retainedComputePipelines, p)
 		} else {
 			dev.untrackEphemeral(p)
 		}
-		if dev.alive() && p.epoch == dev.generation {
+		if dev.alive() && p.epoch.Load() == dev.generation {
 			dev.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpDestroyComputePipeline, ID: p.id})
 		}
 	}
+	p.onClose.run()
 	return nil
 }
 
@@ -2294,9 +2402,7 @@ func (d *Device) CreateBuffer(cx *core.Scope, desc BufferDesc) (*Buffer, error) 
 		copy(shadow, desc.Data)
 	}
 	buf := &Buffer{
-		dev:         d,
 		id:          id,
-		epoch:       d.generation,
 		label:       desc.Label,
 		size:        size,
 		usage:       desc.Usage,
@@ -2304,6 +2410,8 @@ func (d *Device) CreateBuffer(cx *core.Scope, desc BufferDesc) (*Buffer, error) 
 		retainedIdx: -1,
 		shadow:      shadow,
 	}
+	buf.dev.Store(d)
+	buf.epoch.Store(d.generation)
 	buf.cleanup = d.bindCleanup(cx, buf)
 	if retained {
 		keepRetained(&d.retainedMu, &d.retainedBuffers, buf)
@@ -2461,7 +2569,9 @@ func (d *Device) CreateTexture(cx *core.Scope, desc TextureDesc) (*Texture, erro
 	}
 	d.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpCreateTexture, ID: id, Texture: &dd})
 	retained := desc.Retained || d.retainResources
-	tex := &Texture{dev: d, id: id, epoch: d.generation, desc: desc, retained: retained, retainedIdx: -1}
+	tex := &Texture{id: id, desc: desc, retained: retained, retainedIdx: -1}
+	tex.dev.Store(d)
+	tex.epoch.Store(d.generation)
 	tex.cleanup = d.bindCleanup(cx, tex)
 	if retained {
 		keepRetained(&d.retainedMu, &d.retainedTextures, tex)
@@ -2961,7 +3071,7 @@ func (d *Device) CreateBindGroupDesc(cx *core.Scope, desc BindGroupDesc) (*BindG
 			}
 			switch le.Type {
 			case BindingUniform, BindingStorageRead, BindingStorage:
-				if e.Buffer == nil || e.Buffer.closed || e.Buffer.dev != d {
+				if e.Buffer == nil || e.Buffer.closed.Load() || e.Buffer.dev.Load() != d {
 					return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("binding %d expects a live Buffer", e.Binding)}
 				}
 				if le.Type == BindingUniform && e.Buffer.usage&UsageUniform == 0 {
@@ -3003,14 +3113,14 @@ func (d *Device) CreateBindGroupDesc(cx *core.Scope, desc BindGroupDesc) (*BindG
 					}
 				}
 			case BindingTexture:
-				if e.Texture == nil || e.Texture.closed || e.Texture.dev != d {
+				if e.Texture == nil || e.Texture.closed.Load() || e.Texture.dev.Load() != d {
 					return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("binding %d expects a live Texture", e.Binding)}
 				}
 				if e.Texture.desc.Usage&TextureSampled == 0 {
 					return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("binding %d texture lacks TextureSampled usage", e.Binding)}
 				}
 			case BindingStorageTexture:
-				if e.Texture == nil || e.Texture.closed || e.Texture.dev != d {
+				if e.Texture == nil || e.Texture.closed.Load() || e.Texture.dev.Load() != d {
 					return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("binding %d expects a live storage Texture", e.Binding)}
 				}
 				if e.Texture.desc.Usage&TextureStorageBinding == 0 {
@@ -3380,13 +3490,13 @@ func (d *Device) CreatePipeline(cx *core.Scope, desc PipelineDesc) (*Pipeline, e
 	retained := desc.Retained || d.retainResources
 	p := &Pipeline{
 		id:          id,
-		epoch:       d.generation,
 		desc:        desc,
 		cacheKey:    key,
 		retained:    retained,
 		retainedIdx: -1,
 		done:        make(chan struct{}),
 	}
+	p.epoch.Store(d.generation)
 	p.dev.Store(d)
 	p.asyncClaimed.Store(true)
 	p.doneOnce.Do(func() { close(p.done) })
@@ -3440,7 +3550,6 @@ func (d *Device) CreatePipelineAsync(cx *core.Scope, desc PipelineDesc, onReady 
 	retained := desc.Retained || d.retainResources
 	p := &Pipeline{
 		id:          id,
-		epoch:       d.generation,
 		desc:        desc,
 		cacheKey:    key,
 		retained:    retained,
@@ -3448,6 +3557,7 @@ func (d *Device) CreatePipelineAsync(cx *core.Scope, desc PipelineDesc, onReady 
 		done:        make(chan struct{}),
 		onReady:     onReady,
 	}
+	p.epoch.Store(d.generation)
 	p.dev.Store(d)
 	if postScope != nil && postScope.Disposed() {
 		p.closed.Store(true)
@@ -3579,8 +3689,8 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 
 	restoredBufs := map[*Buffer]bool{}
 	for _, b := range prevBuffers {
-		if b == nil || b.closed || !b.retained {
-			if prevLost && b != nil && !b.closed {
+		if b == nil || b.closed.Load() || !b.retained {
+			if prevLost && b != nil && !b.closed.Load() {
 				b.detachOnLost()
 			}
 			continue
@@ -3596,15 +3706,15 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 		if !prevLost {
 			forgetRetained(&prev.retainedMu, &prev.retainedBuffers, b)
 		}
-		b.dev = d
+		b.dev.Store(d)
 		b.id = id
-		b.epoch = d.generation
+		b.epoch.Store(d.generation)
 		keepRetained(&d.retainedMu, &d.retainedBuffers, b)
 		restoredBufs[b] = true
 	}
 
 	for _, rb := range prevRingBuffers {
-		if rb == nil || rb.closed || !rb.retained || rb.buf == nil || rb.buf.closed {
+		if rb == nil || rb.closed || !rb.retained || rb.buf == nil || rb.buf.closed.Load() {
 			if prevLost && rb != nil && !rb.closed {
 				rb.detachOnLost()
 			}
@@ -3639,9 +3749,9 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 			prev.retainedMu.Unlock()
 		}
 		rb.dev = d
-		rb.buf.dev = d
+		rb.buf.dev.Store(d)
 		rb.buf.id = id
-		rb.buf.epoch = d.generation
+		rb.buf.epoch.Store(d.generation)
 		d.retainedMu.Lock()
 		if d.ringBuffers == nil {
 			d.ringBuffers = map[*RingBuffer]struct{}{}
@@ -3653,8 +3763,8 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 
 	restoredTexs := map[*Texture]bool{}
 	for _, t := range prevTextures {
-		if t == nil || t.closed || !t.retained {
-			if prevLost && t != nil && !t.closed {
+		if t == nil || t.closed.Load() || !t.retained {
+			if prevLost && t != nil && !t.closed.Load() {
 				t.detachOnLost()
 			}
 			continue
@@ -3708,9 +3818,9 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 		if !prevLost {
 			forgetRetained(&prev.retainedMu, &prev.retainedTextures, t)
 		}
-		t.dev = d
+		t.dev.Store(d)
 		t.id = id
-		t.epoch = d.generation
+		t.epoch.Store(d.generation)
 		keepRetained(&d.retainedMu, &d.retainedTextures, t)
 		restoredTexs[t] = true
 	}
@@ -3760,7 +3870,7 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 		}
 	}
 	for _, cp := range prevComputePipelines {
-		if cp == nil || cp.closed || !cp.retained {
+		if cp == nil || cp.closed.Load() || !cp.retained {
 			continue
 		}
 		for _, l := range cp.desc.Layouts {
@@ -3918,15 +4028,15 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 		}
 		p.dev.Store(d)
 		p.id = id
-		p.epoch = d.generation
+		p.epoch.Store(d.generation)
 		p.cacheKey = key
 		p.ready.Store(true)
 		keepRetained(&d.retainedMu, &d.retainedPipelines, p)
 	}
 
 	for _, cp := range prevComputePipelines {
-		if cp == nil || cp.closed || !cp.retained {
-			if prevLost && cp != nil && !cp.closed {
+		if cp == nil || cp.closed.Load() || !cp.retained {
+			if prevLost && cp != nil && !cp.closed.Load() {
 				cp.detachOnLost()
 			}
 			continue
@@ -3943,9 +4053,9 @@ func (d *Device) restoreRetainedFrom(prev *Device) {
 		if !prevLost {
 			forgetRetained(&prev.retainedMu, &prev.retainedComputePipelines, cp)
 		}
-		cp.dev = d
+		cp.dev.Store(d)
 		cp.id = id
-		cp.epoch = d.generation
+		cp.epoch.Store(d.generation)
 		cp.cacheKey = dd.CacheKey
 		keepRetained(&d.retainedMu, &d.retainedComputePipelines, cp)
 	}
@@ -4023,14 +4133,14 @@ func (d *Device) CreateComputePipeline(cx *core.Scope, desc ComputePipelineDesc)
 	d.enqueueOp(driver.GPUResourceOp{Kind: driver.GPUOpCreateComputePipeline, ID: id, ComputePipeline: &dd})
 	retained := desc.Retained || d.retainResources
 	cp := &ComputePipeline{
-		dev:         d,
 		id:          id,
-		epoch:       d.generation,
 		desc:        desc,
 		cacheKey:    dd.CacheKey,
 		retained:    retained,
 		retainedIdx: -1,
 	}
+	cp.dev.Store(d)
+	cp.epoch.Store(d.generation)
 	cp.cleanup = d.bindCleanup(cx, cp)
 	if retained {
 		keepRetained(&d.retainedMu, &d.retainedComputePipelines, cp)
@@ -4044,7 +4154,7 @@ func (d *Device) CreateComputePipeline(cx *core.Scope, desc ComputePipelineDesc)
 
 // WriteBuffer copies data into buf starting at byte offset. Data is cloned before returning so callers may immediately reuse the slice.
 func (d *Device) WriteBuffer(buf *Buffer, offset uint64, data []byte) {
-	if !d.alive() || buf == nil || !buf.Valid() || buf.dev != d || len(data) == 0 {
+	if !d.alive() || buf == nil || !buf.Valid() || buf.dev.Load() != d || len(data) == 0 {
 		return
 	}
 	if offset+uint64(len(data)) > buf.size {
@@ -4065,7 +4175,7 @@ func (d *Device) WriteBuffer(buf *Buffer, offset uint64, data []byte) {
 //
 // The device takes data over without copying it, so a caller streaming frames pays no copy beyond what the backend needs to reach the GPU: the caller must not modify data afterwards. To keep reusing a buffer, pass slices.Clone(data), or use WriteTextureRegion, which copies.
 func (d *Device) WriteTexture(tex *Texture, dst TextureCopy, data []byte, layout DataLayout) {
-	if !d.alive() || tex == nil || !tex.Valid() || tex.dev != d || tex.external || len(data) == 0 {
+	if !d.alive() || tex == nil || !tex.Valid() || tex.dev.Load() != d || tex.external || len(data) == 0 {
 		return
 	}
 	if tex.retained {
@@ -4099,7 +4209,7 @@ func (d *Device) WriteTexture(tex *Texture, dst TextureCopy, data []byte, layout
 // WriteTextureRegion copies raw texel bytes into a specific mip level, array layer (or cubemap face), and optional sub-rectangle (or 3D sub-box for Dim3D) of dst.Texture. Width, Height, and Depth default to the rest of the mip level from the origin. The source rows (layout.BytesPerRow apart, slices layout.RowsPerImage rows apart, starting at layout.Offset) are repacked into tight rows of the sub-region width, so only the sub-region is written on every backend. The repacking copies data once, so the caller may reuse it at once; compressed formats are copied once and forwarded to WriteTexture.
 func (d *Device) WriteTextureRegion(dst TextureWrite, data []byte, layout DataLayout) {
 	tex := dst.Texture
-	if !d.alive() || tex == nil || !tex.Valid() || tex.dev != d || len(data) == 0 {
+	if !d.alive() || tex == nil || !tex.Valid() || tex.dev.Load() != d || len(data) == 0 {
 		return
 	}
 	if dst.MipLevel >= tex.desc.MipLevels || dst.ArrayLayer >= tex.desc.Layers {
@@ -4245,7 +4355,7 @@ func (d *Device) GenerateMipmaps(tex *Texture) error {
 	if !d.features.MipmapGeneration {
 		return Error{Code: ErrUnsupported, Message: "mipmap generation is not supported on this device"}
 	}
-	if !tex.Valid() || tex.dev != d {
+	if !tex.Valid() || tex.dev.Load() != d {
 		return Error{Code: ErrInvalidDescriptor, Message: "GenerateMipmaps requires a live Texture"}
 	}
 	if tex.desc.Format.IsDepthStencil() || tex.desc.Format.IsCompressed() || tex.desc.SampleCount > 1 {
@@ -4322,14 +4432,14 @@ func (e *Encoder) BeginRenderPass(desc RenderPassDesc) *RenderPass {
 		for i, ca := range desc.ColorAttachments {
 			var tid, rid driver.GPUID
 			if ca.Texture != nil {
-				if !ca.Texture.Valid() || ca.Texture.external || ca.Texture.dev != e.dev || ca.Texture.epoch != e.epoch {
+				if !ca.Texture.Valid() || ca.Texture.external || ca.Texture.dev.Load() != e.dev || ca.Texture.epoch.Load() != e.epoch {
 					invalid = true
 				} else {
 					tid = ca.Texture.id
 				}
 			}
 			if ca.ResolveTarget != nil {
-				if e == nil || !ca.ResolveTarget.Valid() || ca.ResolveTarget.dev != e.dev || ca.ResolveTarget.epoch != e.epoch {
+				if e == nil || !ca.ResolveTarget.Valid() || ca.ResolveTarget.dev.Load() != e.dev || ca.ResolveTarget.epoch.Load() != e.epoch {
 					invalid = true
 				} else {
 					rid = ca.ResolveTarget.id
@@ -4350,7 +4460,7 @@ func (e *Encoder) BeginRenderPass(desc RenderPassDesc) *RenderPass {
 	if desc.DepthStencil != nil {
 		var tid driver.GPUID
 		if desc.DepthStencil.Texture != nil {
-			if e == nil || !desc.DepthStencil.Texture.Valid() || desc.DepthStencil.Texture.dev != e.dev || desc.DepthStencil.Texture.epoch != e.epoch {
+			if e == nil || !desc.DepthStencil.Texture.Valid() || desc.DepthStencil.Texture.dev.Load() != e.dev || desc.DepthStencil.Texture.epoch.Load() != e.epoch {
 				invalid = true
 			} else {
 				tid = desc.DepthStencil.Texture.id
@@ -4441,7 +4551,7 @@ type ComputePass struct {
 
 // SetPipeline binds the active compute pipeline. Closed pipelines and stale handles from a lost device are ignored.
 func (p *ComputePass) SetPipeline(pipe *ComputePipeline) {
-	if p == nil || p.ended || p.invalid || !pipe.Valid() || pipe.dev != p.enc.dev || pipe.epoch != p.enc.epoch {
+	if p == nil || p.ended || p.invalid || !pipe.Valid() || pipe.dev.Load() != p.enc.dev || pipe.epoch.Load() != p.enc.epoch {
 		return
 	}
 	p.pass.Commands = append(p.pass.Commands, driver.GPUCommand{
@@ -4505,7 +4615,7 @@ func (p *ComputePass) DispatchIndirect(buf *Buffer, offset uint64) error {
 		return err
 	}
 	dev := p.enc.dev
-	if !buf.Valid() || buf.dev != dev || buf.epoch != p.enc.epoch {
+	if !buf.Valid() || buf.dev.Load() != dev || buf.epoch.Load() != p.enc.epoch {
 		return Error{Code: ErrInvalidDescriptor, Message: "DispatchIndirect requires a live Buffer"}
 	}
 	if buf.usage&UsageIndirect == 0 {
@@ -4538,7 +4648,7 @@ func (e *Encoder) CopyBufferToBuffer(src *Buffer, srcOffset uint64, dst *Buffer,
 	if e == nil || e.finished || e.dev == nil || !e.dev.alive() || size == 0 {
 		return
 	}
-	if !src.Valid() || !dst.Valid() || src.dev != e.dev || dst.dev != e.dev || src.epoch != e.epoch || dst.epoch != e.epoch {
+	if !src.Valid() || !dst.Valid() || src.dev.Load() != e.dev || dst.dev.Load() != e.dev || src.epoch.Load() != e.epoch || dst.epoch.Load() != e.epoch {
 		return
 	}
 	e.copies = append(e.copies, driver.GPUCopyOp{
@@ -4557,7 +4667,7 @@ func (e *Encoder) CopyBufferToTexture(src BufferCopy, dst TextureCopy, width, he
 	if e == nil || e.finished || e.dev == nil || !e.dev.alive() {
 		return
 	}
-	if !src.Buffer.Valid() || !dst.Texture.Valid() || dst.Texture.external || src.Buffer.dev != e.dev || dst.Texture.dev != e.dev || src.Buffer.epoch != e.epoch || dst.Texture.epoch != e.epoch {
+	if !src.Buffer.Valid() || !dst.Texture.Valid() || dst.Texture.external || src.Buffer.dev.Load() != e.dev || dst.Texture.dev.Load() != e.dev || src.Buffer.epoch.Load() != e.epoch || dst.Texture.epoch.Load() != e.epoch {
 		return
 	}
 	e.copies = append(e.copies, driver.GPUCopyOp{
@@ -4589,7 +4699,7 @@ func (e *Encoder) CopyTextureToTexture(src, dst TextureCopy, width, height, laye
 	if e == nil || e.finished || e.dev == nil || !e.dev.alive() {
 		return
 	}
-	if !src.Texture.Valid() || !dst.Texture.Valid() || src.Texture.external || dst.Texture.external || src.Texture.dev != e.dev || dst.Texture.dev != e.dev || src.Texture.epoch != e.epoch || dst.Texture.epoch != e.epoch {
+	if !src.Texture.Valid() || !dst.Texture.Valid() || src.Texture.external || dst.Texture.external || src.Texture.dev.Load() != e.dev || dst.Texture.dev.Load() != e.dev || src.Texture.epoch.Load() != e.epoch || dst.Texture.epoch.Load() != e.epoch {
 		return
 	}
 	e.copies = append(e.copies, driver.GPUCopyOp{
@@ -4625,7 +4735,7 @@ func (e *Encoder) ResolveTexture(src, dst TextureCopy) {
 		return
 	}
 	s, t := src.Texture, dst.Texture
-	if !s.Valid() || !t.Valid() || s.dev != e.dev || t.dev != e.dev || s.epoch != e.epoch || t.epoch != e.epoch {
+	if !s.Valid() || !t.Valid() || s.dev.Load() != e.dev || t.dev.Load() != e.dev || s.epoch.Load() != e.epoch || t.epoch.Load() != e.epoch {
 		return
 	}
 	if s.desc.SampleCount <= 1 || t.desc.SampleCount > 1 || s.desc.Format != t.desc.Format || s.desc.Width != t.desc.Width || s.desc.Height != t.desc.Height || dst.MipLevel != 0 || dst.ArrayLayer != 0 {
@@ -4743,7 +4853,7 @@ func (p *RenderPass) SetPipeline(pipe *Pipeline) {
 	if p.ended || p.invalid {
 		return
 	}
-	if pipe == nil || !pipe.Ready() || p.enc == nil || pipe.dev.Load() != p.enc.dev || pipe.epoch != p.enc.epoch {
+	if pipe == nil || !pipe.Ready() || p.enc == nil || pipe.dev.Load() != p.enc.dev || pipe.epoch.Load() != p.enc.epoch {
 		p.pipeValid = false
 		p.pipe = nil
 		return
@@ -4818,7 +4928,7 @@ func (p *RenderPass) SetVertexBuffer(slot uint32, buf *Buffer, offset uint64) {
 	if p.ended || p.invalid {
 		return
 	}
-	if buf == nil || !buf.Valid() || p.enc == nil || buf.dev != p.enc.dev || buf.epoch != p.enc.epoch {
+	if buf == nil || !buf.Valid() || p.enc == nil || buf.dev.Load() != p.enc.dev || buf.epoch.Load() != p.enc.epoch {
 		if p.vertexMissing == nil {
 			p.vertexMissing = map[uint32]bool{}
 		}
@@ -4839,7 +4949,7 @@ func (p *RenderPass) SetIndexBuffer(buf *Buffer, format IndexFormat, offset uint
 	if p.ended || p.invalid {
 		return
 	}
-	if buf == nil || !buf.Valid() || p.enc == nil || buf.dev != p.enc.dev || buf.epoch != p.enc.epoch {
+	if buf == nil || !buf.Valid() || p.enc == nil || buf.dev.Load() != p.enc.dev || buf.epoch.Load() != p.enc.epoch {
 		p.indexMissing = true
 		return
 	}
@@ -4967,7 +5077,7 @@ func (p *RenderPass) drawIndirect(indexed bool, buf *Buffer, offset uint64) erro
 	if indexed {
 		name, argSize, kind = "DrawIndexedIndirect", uint64(20), driver.GPUCmdDrawIndexedIndirect
 	}
-	if !buf.Valid() || buf.dev != dev || buf.epoch != p.enc.epoch {
+	if !buf.Valid() || buf.dev.Load() != dev || buf.epoch.Load() != p.enc.epoch {
 		return Error{Code: ErrInvalidDescriptor, Message: name + " requires a live Buffer"}
 	}
 	if buf.usage&UsageIndirect == 0 {
@@ -5102,7 +5212,7 @@ func (d *Device) ReadTexture(tex *Texture, region TextureRegion, fn func(rgba []
 		}
 		return
 	}
-	if tex == nil || !tex.Valid() || tex.dev != d {
+	if tex == nil || !tex.Valid() || tex.dev.Load() != d {
 		if fn != nil {
 			fn(nil, Error{Code: ErrInvalidDescriptor, Message: "ReadTexture requires a live Texture"})
 		}
@@ -5149,7 +5259,7 @@ func (d *Device) ReadBuffer(buf *Buffer, offset, size uint64, fn func(data []byt
 		}
 		return
 	}
-	if !buf.Valid() || buf.dev != d {
+	if !buf.Valid() || buf.dev.Load() != d {
 		if fn != nil {
 			fn(nil, Error{Code: ErrInvalidDescriptor, Message: "ReadBuffer requires a live Buffer"})
 		}
