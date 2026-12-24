@@ -256,6 +256,11 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 		if len(patterns) > 1 {
 			return errors.New("test: a target run tests one directory, not several package patterns")
 		}
+		for _, pattern := range opts.patterns {
+			if isTreePattern(pattern) {
+				return fmt.Errorf("test: -target takes one package or directory, not the package pattern %q", pattern)
+			}
+		}
 		if len(opts.patterns) == 1 {
 			targetDir := treeOf(opts.patterns[0])
 			if !filepath.IsAbs(targetDir) && p != nil && p.Dir != "" {
@@ -787,6 +792,11 @@ func testsPattern(tests []string) string {
 		quoted[i] = regexp.QuoteMeta(t)
 	}
 	return "^(" + strings.Join(quoted, "|") + ")$"
+}
+
+// isTreePattern reports whether pattern is a Go package pattern naming a tree, such as "./..." or "./sub/...".
+func isTreePattern(pattern string) bool {
+	return pattern == "..." || strings.HasSuffix(filepath.ToSlash(pattern), "/...")
 }
 
 // treeOf is the directory a go pattern ending in /... names, or dir.

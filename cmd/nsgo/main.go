@@ -339,7 +339,9 @@ func runTestCommand(ctx context.Context, args []string) error {
 	dir := ""
 	switch {
 	case len(paths) == 0:
-	case len(paths) == 1 && (o.target != "" || testsOwnDir(paths[0])):
+	case len(paths) == 1 && o.target != "" && !isTreePattern(paths[0]):
+		dir = paths[0]
+	case len(paths) == 1 && o.target == "" && testsOwnDir(paths[0]):
 		dir = paths[0]
 	default:
 		o.patterns = paths
