@@ -76,6 +76,8 @@ final class GpuView extends TextureView implements TextureView.SurfaceTextureLis
     static final int FORMAT_RGBA32_FLOAT = 23;
     static final int FORMAT_ETC2_RGB8_UNORM_SRGB = 28;
     static final int FORMAT_ETC2_RGBA8_UNORM_SRGB = 29;
+    static final int FORMAT_BC6H_RGB_UFLOAT = 30;
+    static final int FORMAT_BC6H_RGB_FLOAT = 31;
 
     // OpenGL ES compressed texture internal formats.
     static final int GL_COMPRESSED_RGBA_S3TC_DXT1_EXT = 0x83F1;
@@ -84,6 +86,8 @@ final class GpuView extends TextureView implements TextureView.SurfaceTextureLis
     static final int GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT = 0x8C4F;
     static final int GL_COMPRESSED_RGBA_BPTC_UNORM_EXT = 0x8E8C;
     static final int GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT = 0x8E8D;
+    static final int GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT = 0x8E8E;
+    static final int GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT = 0x8E8F;
     static final int GL_COMPRESSED_RGB8_ETC2 = 0x9274;
     static final int GL_COMPRESSED_SRGB8_ETC2 = 0x9275;
     static final int GL_COMPRESSED_RGBA8_ETC2_EAC = 0x9278;
@@ -2998,6 +3002,10 @@ final class GpuView extends TextureView implements TextureView.SurfaceTextureLis
                 return new int[] {GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 0, 0, 16, 0, 1};
             case FORMAT_BC3_RGBA_UNORM_SRGB:
                 return new int[] {GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT, 0, 0, 16, 0, 1};
+            case FORMAT_BC6H_RGB_UFLOAT:
+                return new int[] {GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT, 0, 0, 16, 0, 1};
+            case FORMAT_BC6H_RGB_FLOAT:
+                return new int[] {GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT, 0, 0, 16, 0, 1};
             case FORMAT_BC7_RGBA_UNORM:
                 return new int[] {GL_COMPRESSED_RGBA_BPTC_UNORM_EXT, 0, 0, 16, 0, 1};
             case FORMAT_BC7_RGBA_UNORM_SRGB:
