@@ -164,6 +164,44 @@ func TestMeasure(t *testing.T) {
 	})
 }
 
+func TestContentSizeLeafClampsConstraints(t *testing.T) {
+	measure := func(style Style, content Size[float32]) Size[float32] {
+		n := leafWith(style, fixedContent(content.Width, content.Height))
+		return computeChildLayout(n, layoutInput{
+			availableSpace: maxContentSpaces,
+			sizingMode:     contentSize,
+			axis:           requestBoth,
+			runMode:        computeSize,
+		}).size
+	}
+	for _, tc := range []struct {
+		name    string
+		style   Style
+		content Size[float32]
+		want    Size[float32]
+	}{
+		{"max height", Style{MaxSize: Size[Length]{Height: Px(120)}}, Size[float32]{200, 1025}, Size[float32]{200, 120}},
+		{"max width", Style{MaxSize: Size[Length]{Width: Px(80)}}, Size[float32]{300, 20}, Size[float32]{80, 20}},
+		{"min height", Style{MinSize: Size[Length]{Height: Px(80)}}, Size[float32]{100, 10}, Size[float32]{100, 80}},
+		{"content box max height", Style{
+			BoxSizing: ContentBox,
+			Padding:   Rect[Length]{Px(10), Px(10), Px(10), Px(10)},
+			MaxSize:   Size[Length]{Height: Px(120)},
+		}, Size[float32]{100, 200}, Size[float32]{120, 140}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := measure(tc.style, tc.content); got != tc.want {
+				t.Errorf("size %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// MaxContentSize ignores the leaf's own constraints.
+	n := leafWith(Style{MaxSize: Size[Length]{Height: Px(120)}}, fixedContent(200, 1025))
+	if got := MaxContentSize(n); got != (Size[float32]{200, 1025}) {
+		t.Errorf("MaxContentSize %v, want uncut content", got)
+	}
+}
+
 func TestCaching(t *testing.T) {
 	const text = "HH\u200bHH\u200bHH\u200bHH"
 	grid := func(s Style) Style {

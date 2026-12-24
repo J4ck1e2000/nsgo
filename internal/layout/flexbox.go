@@ -895,11 +895,11 @@ func flexBaseSize(c *flexConstants, child *flexItem, available Size[AvailableSpa
 
 	if c.isColumn && child.sizeStyle.Width.IsAuto() && !childKnown.Width.Valid && crossAvailable.isDefinite() && !child.aspectRatio.Valid {
 		// A non-stretched item can wrap differently at its fit-content width than at the offered width.
-		w := measureChildSize(child.node, childKnown, childParentSize, childAvailable, contentSize,
+		w := measureChildSizeIgnoringConstraints(child.node, childKnown, childParentSize, childAvailable,
 			Horizontal, Line[bool]{})
 		childKnown.Width = Some(w).clamp(child.minSize.Width, child.maxSize.Width)
 	}
-	return measureChildSize(child.node, childKnown, childParentSize, childAvailable, contentSize, dir.mainAxis(),
+	return measureChildSizeIgnoringConstraints(child.node, childKnown, childParentSize, childAvailable, dir.mainAxis(),
 		Line[bool]{})
 }
 
@@ -1025,7 +1025,8 @@ func flexItemKnownDimensionDefiniteness(c *flexConstants, it *flexItem) Size[boo
 // sizing the container under definite or min-content available space.
 func flexItemMainLength(c *flexConstants, child *flexItem) float32 {
 	paddingBorderSum := rectMainSum(rectAdd(child.padding, child.border), c.dir)
-	return fmax(fclamp(child.flexBasis, child.minSize.main(c.dir), child.maxSize.main(c.dir))+
+	maxMain := optsAspectRatio(child.maxSize, child.aspectRatio).main(c.dir)
+	return fmax(fclamp(child.flexBasis, child.minSize.main(c.dir), maxMain)+
 		rectMainSum(child.margin, c.dir), paddingBorderSum)
 }
 
@@ -1115,7 +1116,9 @@ func flexIntrinsicMainSize(available Size[AvailableSpace], lines []flexLine, c *
 			}
 			var flexBasisMin, flexBasisMax Opt
 			if item.flexShrink == 0 {
-				flexBasisMin = clampingBasis
+				// A fixed minimum may not exceed the item's max size, so a
+				// flex base larger than max still contributes the max.
+				flexBasisMin = clampingBasis.min(styleMax)
 			}
 			if item.flexGrow == 0 {
 				flexBasisMax = clampingBasis

@@ -17,11 +17,17 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 	}
 
 	// Resolve the node's preferred, min and max sizes against the available
-	// space. In content-size mode the node's size styles are ignored.
+	// space. In content-size mode the preferred size styles are ignored, but
+	// min and max still clamp the content size unless measuring an intrinsic
+	// size or flex base size.
 	var nodeSize, nodeMinSize, nodeMaxSize Size[Opt]
 	var aspectRatio Opt
 	if in.sizingMode == contentSize {
 		nodeSize = known
+		if !in.ignoreSizeConstraints {
+			nodeMinSize = optsAddF(sizeMaybeResolve(style.MinSize, parentSize), boxSizingAdjustment)
+			nodeMaxSize = optsAddF(sizeMaybeResolve(style.MaxSize, parentSize), boxSizingAdjustment)
+		}
 	} else {
 		aspectRatio = style.AspectRatio
 		styleSize := optsAddF(resolveSize(style.Size, style.MinSize, style.MaxSize, parentSize, aspectRatio), boxSizingAdjustment)
@@ -51,12 +57,17 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 		return layoutOutput{size: size}
 	}
 
-	// Compute the available space.
+	// Compute the available space. Content-size measurements keep the space
+	// unclamped by the min and max that clamp their result.
+	availableMin, availableMax := nodeMinSize, nodeMaxSize
+	if in.sizingMode == contentSize {
+		availableMin, availableMax = noneSize, noneSize
+	}
 	available := Size[AvailableSpace]{
-		Width: leafAvailable(in.availableSpace.Width, known.Width, nodeSize.Width, nodeMinSize.Width,
-			nodeMaxSize.Width, rectHSum(contentBoxInset)),
-		Height: leafAvailable(in.availableSpace.Height, known.Height, nodeSize.Height, nodeMinSize.Height,
-			nodeMaxSize.Height, rectVSum(contentBoxInset)),
+		Width: leafAvailable(in.availableSpace.Width, known.Width, nodeSize.Width, availableMin.Width,
+			availableMax.Width, rectHSum(contentBoxInset)),
+		Height: leafAvailable(in.availableSpace.Height, known.Height, nodeSize.Height, availableMin.Height,
+			availableMax.Height, rectVSum(contentBoxInset)),
 	}
 
 	// Measure the node.

@@ -32,6 +32,7 @@ type cacheKey struct {
 	kdAvailableSpace           uint64
 	parentSize                 uint64
 	knownDimensionsAreDefinite Size[bool]
+	ignoreSizeConstraints      bool
 }
 
 func optionCacheKey(o Opt) uint32 {
@@ -77,6 +78,7 @@ func newCacheKey(in *layoutInput) cacheKey {
 			in.knownDimensionsAreDefinite.Width || !kd.Width.Valid,
 			in.knownDimensionsAreDefinite.Height || !kd.Height.Valid,
 		},
+		ignoreSizeConstraints: in.ignoreSizeConstraints,
 	}
 }
 
@@ -112,6 +114,7 @@ type measureEntry struct {
 	parentSize                 uint64
 	size                       Size[float32]
 	knownDimensionsAreDefinite Size[bool]
+	ignoreSizeConstraints      bool
 	valid                      bool
 	ignoresParentHeight        bool
 }
@@ -121,13 +124,15 @@ func (e *measureEntry) key() cacheKey {
 		kdAvailableSpace:           e.kdAvailableSpace,
 		parentSize:                 e.parentSize,
 		knownDimensionsAreDefinite: e.knownDimensionsAreDefinite,
+		ignoreSizeConstraints:      e.ignoreSizeConstraints,
 	}
 }
 
 func (e *measureEntry) matches(key cacheKey) bool {
 	if !e.valid ||
 		e.kdAvailableSpace != key.kdAvailableSpace ||
-		e.knownDimensionsAreDefinite != key.knownDimensionsAreDefinite {
+		e.knownDimensionsAreDefinite != key.knownDimensionsAreDefinite ||
+		e.ignoreSizeConstraints != key.ignoreSizeConstraints {
 		return false
 	}
 	ek := e.key()
@@ -141,7 +146,8 @@ func (e *measureEntry) matches(key cacheKey) bool {
 func (e *measureEntry) matchesStoreKey(key cacheKey, ignoresParentHeight bool) bool {
 	if !e.valid ||
 		e.kdAvailableSpace != key.kdAvailableSpace ||
-		e.knownDimensionsAreDefinite != key.knownDimensionsAreDefinite {
+		e.knownDimensionsAreDefinite != key.knownDimensionsAreDefinite ||
+		e.ignoreSizeConstraints != key.ignoreSizeConstraints {
 		return false
 	}
 	if e.parentSize == key.parentSize {
@@ -251,6 +257,7 @@ func (c *cache) store(in *layoutInput, out *layoutOutput, ignoresParentHeight bo
 			parentSize:                 key.parentSize,
 			size:                       out.size,
 			knownDimensionsAreDefinite: key.knownDimensionsAreDefinite,
+			ignoreSizeConstraints:      key.ignoreSizeConstraints,
 			valid:                      true,
 			ignoresParentHeight:        ignoresParentHeight,
 		}

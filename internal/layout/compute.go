@@ -102,10 +102,11 @@ func ComputeIn(root Node, available Size[AvailableSpace], direction Direction) {
 // ignoring n's own size styles and leaving laid-out frames unchanged.
 func MaxContentSize(n Node) Size[float32] {
 	return computeChildLayout(n, layoutInput{
-		availableSpace: maxContentSpaces,
-		sizingMode:     contentSize,
-		axis:           requestBoth,
-		runMode:        computeSize,
+		availableSpace:        maxContentSpaces,
+		sizingMode:            contentSize,
+		axis:                  requestBoth,
+		runMode:               computeSize,
+		ignoreSizeConstraints: true,
 	}).size
 }
 
@@ -218,6 +219,13 @@ func minMaxDefiniteSize(min, max Size[Opt]) Size[Opt] {
 	return s
 }
 
+// hasSizeConstraints reports whether a node's style sets any min or max
+// size.
+func hasSizeConstraints(style *Style) bool {
+	return !style.MinSize.Width.IsAuto() || !style.MinSize.Height.IsAuto() ||
+		!style.MaxSize.Width.IsAuto() || !style.MaxSize.Height.IsAuto()
+}
+
 // hasFinalFor reports whether the cache holds the final layout for in.
 func (c *cache) hasFinalFor(in *layoutInput) bool {
 	return in.runMode == performLayout && c.mode == cacheModeOf(in) && c.matchesFinal(newCacheKey(in))
@@ -243,6 +251,11 @@ func computeNodeLayout(n Node, in layoutInput, bctx *blockContext) layoutOutput 
 		st.hasLast = false
 		st.cache.final.oofCandidates = nil
 		return computeHiddenLayout(n)
+	}
+	// Ignoring size constraints only changes a leaf with min or max sizes, so
+	// share cache entries with the clamped measurement everywhere else.
+	if in.ignoreSizeConstraints && (n.ChildCount() != 0 || !hasSizeConstraints(n.Style())) {
+		in.ignoreSizeConstraints = false
 	}
 
 	var stats *Stats
@@ -320,6 +333,18 @@ func computeHiddenLayout(n Node) layoutOutput {
 // measureChildSize returns a child's size on one axis.
 func measureChildSize(n Node, known, parentSize Size[Opt], available Size[AvailableSpace], mode sizingMode,
 	axis AbsoluteAxis, collapsible Line[bool]) float32 {
+	return measureChildSizeWith(n, known, parentSize, available, mode, axis, collapsible, false)
+}
+
+// measureChildSizeIgnoringConstraints is measureChildSize ignoring the
+// node's min and max sizes, for a flex item's flex base size.
+func measureChildSizeIgnoringConstraints(n Node, known, parentSize Size[Opt], available Size[AvailableSpace],
+	axis AbsoluteAxis, collapsible Line[bool]) float32 {
+	return measureChildSizeWith(n, known, parentSize, available, contentSize, axis, collapsible, true)
+}
+
+func measureChildSizeWith(n Node, known, parentSize Size[Opt], available Size[AvailableSpace], mode sizingMode,
+	axis AbsoluteAxis, collapsible Line[bool], ignoreSizeConstraints bool) float32 {
 	out := computeChildLayout(n, layoutInput{
 		knownDimensions:               known,
 		knownDimensionsAreDefinite:    Size[bool]{true, true},
@@ -329,6 +354,7 @@ func measureChildSize(n Node, known, parentSize Size[Opt], available Size[Availa
 		axis:                          requestAxis(axis),
 		runMode:                       computeSize,
 		verticalMarginsAreCollapsible: collapsible,
+		ignoreSizeConstraints:         ignoreSizeConstraints,
 	})
 	return out.size.get(axis)
 }
