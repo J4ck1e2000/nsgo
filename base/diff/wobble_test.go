@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -78,6 +79,56 @@ func TestDiffLineNumberDragSelectsLines(t *testing.T) {
 				t.Errorf("a drag selected %v, want a range", last)
 			}
 		})
+	}
+}
+
+// longDiffApp shows 40 unchanged lines, more than fit, and returns the lines
+// selected and how many numbers were pressed.
+func longDiffApp(t *testing.T) (app *nsgotest.App, selected *LineRange, pressed *int) {
+	t.Helper()
+	patch := "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,40 +1,40 @@\n" + strings.Repeat(" word\n", 40)
+	selected, pressed = new(LineRange), new(int)
+	app = nsgotest.Start(t, func(*core.Scope) core.Node {
+		return DiffView{Patch: func() string { return patch }, Unified: true, OnLineNumberPress: func(Line) { *pressed++ },
+			OnLineSelectionChange: func(r *LineRange) {
+				if r != nil {
+					*selected = *r
+				}
+			},
+			Style: core.Style{Width: core.Pt(400), Height: core.Pt(300)}}
+	}, nsgotest.Size(400, 300), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	return app, selected, pressed
+}
+
+// TestDiffFingerPressWobblesOverARowsEdge presses a number near its row's
+// edge with a finger that wobbles into the next row: it is still the number's
+// press, and selects its line alone.
+func TestDiffFingerPressWobblesOverARowsEdge(t *testing.T) {
+	app, selected, pressed := longDiffApp(t)
+	at := core.Point{X: 5, Y: 18}
+	f := app.TouchWith("text:/^6$/", at, core.PointerState{Pointer: core.PointerTouch})
+	f.Move(core.Point{X: at.X, Y: at.Y + 6})
+	f.Lift()
+	app.Settle()
+	if want := (LineRange{File: "f", Side: New, Start: 5, End: 5}); *selected != want || *pressed != 1 {
+		t.Errorf("selected %+v with %d presses, want %+v with 1", *selected, *pressed, want)
+	}
+}
+
+// TestDiffFingerDragSelectsBeforeScrolling drags a finger up from low in a
+// number's row: the numbers take the drag before the scroll view around them
+// does, though the finger is still in the row.
+func TestDiffFingerDragSelectsBeforeScrolling(t *testing.T) {
+	app, selected, _ := longDiffApp(t)
+	at := core.Point{X: 5, Y: 18}
+	f := app.TouchWith("text:/^6$/", at, core.PointerState{Pointer: core.PointerTouch})
+	for by := core.Points(3); by <= 45; by += 3 {
+		f.Move(core.Point{X: at.X, Y: at.Y - by})
+	}
+	f.Lift()
+	app.Settle()
+	if want := (LineRange{File: "f", Side: New, Start: 3, End: 5}); *selected != want {
+		t.Errorf("selected %+v, want %+v", *selected, want)
 	}
 }
 
