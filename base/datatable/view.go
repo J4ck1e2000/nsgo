@@ -1305,8 +1305,19 @@ func (t *dataTable) titleCell(cx *core.Scope, def int, which tableRegion, w tabl
 		Style:         core.Style{FlexGrow: 1, Direction: core.Row, AlignItems: core.AlignCenter, MinWidth: px(0), ZIndex: 2},
 		StyleFunc: func() core.Style {
 			s := t.styles().HeaderContent
-			if resizable && s.Margin.Right < parts.HandleBand {
-				s.Margin.Right = parts.HandleBand
+			if resizable {
+				// The cell's own padding already keeps the title off the
+				// handle's band; only the rest of the band needs a margin.
+				rtl := t.rtl.Get()
+				pad := t.titleCellTrailingPadding(col, sorted.Get().Key != "", selected.Get(), dragging.Get(), rtl)
+				if need := parts.HandleBand - pad; need > 0 {
+					if rtl && s.PhysicalEdges.Margin&(core.SideLeft|core.SideRight) != 0 {
+						s.PhysicalEdges.Margin |= core.SideLeft
+						s.Margin.Left = max(s.Margin.Left, need)
+					} else if s.Margin.Right < need {
+						s.Margin.Right = need
+					}
+				}
 			}
 			return s
 		},
@@ -1378,6 +1389,33 @@ func (t *dataTable) titleCell(cx *core.Scope, def int, which tableRegion, w tabl
 		Responder:     responder,
 		Children:      children,
 	}
+}
+
+// titleCellTrailingPadding is the trailing padding the column's title cell
+// gets from the HeaderCell part styles and the title's state, as the resize
+// handle and the title's margin measure it.
+func (t *dataTable) titleCellTrailingPadding(col Column, sorted, selected, dragging, rtl bool) core.Points {
+	ts := t.styles()
+	st := ts.HeaderCell
+	if sorted {
+		st = st.Merge(ts.HeaderCellSorted)
+	}
+	if selected {
+		st = st.Merge(ts.HeaderCellSelected)
+	}
+	if dragging {
+		st = st.Merge(ts.HeaderCellDragging)
+	}
+	st = merge(st, col.HeaderStyle)
+	if rtl {
+		if st.PhysicalEdges.Padding&core.SideLeft != 0 {
+			return st.Padding.Left
+		}
+		if st.PhysicalEdges.Padding&core.SideRight != 0 {
+			return 0
+		}
+	}
+	return st.Padding.Right
 }
 
 // sortButton is the button at the end of a sortable title, which asks for

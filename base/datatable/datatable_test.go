@@ -1469,3 +1469,80 @@ func TestFitColumnAtFontScale(t *testing.T) {
 		}
 	}
 }
+
+// The title of an end-aligned column lines up with its cells whatever the
+// resizable header adds to keep clear of the resize handle: the cell's own
+// padding counts first, and only what it lacks of the handle's band is a margin.
+func TestDataTableResizableTitleAlignsWithCells(t *testing.T) {
+	left := func(app *nsgotest.App, selector string) float32 {
+		return pageX(app.Find(selector))
+	}
+	right := func(app *nsgotest.App, selector string) float32 {
+		v := app.Find(selector)
+		return pageX(v) + float32(v.Frame.Size.Width)
+	}
+	table := func(dir core.LayoutDirection, cellStyle core.Style) core.Node {
+		return core.View{
+			Style: core.Style{LayoutDirection: dir},
+			Children: []core.Node{datatable.DataTable{
+				TestID: "table", NoRowHeader: true,
+				Columns: func() []datatable.Column {
+					return []datatable.Column{
+						{Key: "price", Title: "Price", Width: 120, Align: datatable.AlignEndColumn},
+						{Key: "fixed", Title: "Fixed", Width: 120, Align: datatable.AlignEndColumn, NoResize: true},
+					}
+				},
+				RowCount: func() int { return 1 },
+				Text:     func(row, col int) string { return []string{"99.99", "42"}[col] },
+				Styles:   datatable.Styles{HeaderCell: cellStyle, Cell: cellStyle},
+				Style:    core.Style{Width: core.Pt(240), Height: core.Pt(120)},
+			}},
+		}
+	}
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return table(core.DirectionLTR, core.Style{Padding: core.Symmetric(0, 10)})
+	}, nsgotest.Size(320, 200))
+	for col, text := range []string{"Price", "Fixed"} {
+		t.Run(text, func(t *testing.T) {
+			if title, cell := right(app, "text:"+text), right(app, "text:"+[]string{"99.99", "42"}[col]); title != cell {
+				t.Errorf("title ends at %v, cells at %v; want the same edge", title, cell)
+			}
+		})
+	}
+
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return table(core.DirectionLTR, core.Style{Padding: core.Symmetric(0, 1)})
+	}, nsgotest.Size(320, 200))
+	header := app.Find("text:Price").Parent.Parent
+	if gap := pageX(header) + float32(header.Frame.Size.Width) - right(app, "text:Price"); gap < 3 {
+		t.Errorf("with 1pt of padding the title ends %v before the header's edge, want at least the handle band (3)", gap)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		style core.Style
+	}{
+		{"rtl logical", core.Style{Padding: core.Symmetric(0, 10)}},
+		{"rtl physical", core.Style{Padding: core.Edges{Left: 10, Right: 10}, PhysicalEdges: core.PhysicalEdges{Padding: core.SideLeft | core.SideRight}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rtlApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return table(core.DirectionRTL, tc.style)
+			}, nsgotest.Size(320, 200))
+			for col, text := range []string{"Price", "Fixed"} {
+				if title, cell := left(rtlApp, "text:"+text), left(rtlApp, "text:"+[]string{"99.99", "42"}[col]); title != cell {
+					t.Errorf("%s: title ends at %v, cells at %v; want the same edge", text, title, cell)
+				}
+			}
+		})
+	}
+
+	rtlTight := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return table(core.DirectionRTL, core.Style{Padding: core.Symmetric(0, 1)})
+	}, nsgotest.Size(320, 200))
+	rtlHeader := rtlTight.Find("text:Price").Parent.Parent
+	if gap := left(rtlTight, "text:Price") - pageX(rtlHeader); gap < 3 {
+		t.Errorf("RTL with 1pt of padding the title ends %v after the header's trailing edge, want at least the handle band (3)", gap)
+	}
+}
