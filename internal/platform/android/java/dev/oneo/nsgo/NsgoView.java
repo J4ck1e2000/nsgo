@@ -4864,6 +4864,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             for (String share : sharesEarly) receiveShare(share);
             sharesEarly.clear();
         }
+        Node typing = focusedInput;
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(batch));
         try {
             in.readInt();
@@ -4949,6 +4950,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         }
         batchActiveChanged.clear();
         batchAnnounced.clear();
+        if (typing != null && nodes.get(typing.id) != typing) hideOrphanedKeyboard();
         // A control hidden, disabled or covered by a modal no longer holds keys.
         View focused = findFocus();
         Node focusedNode = focused == null ? null : byView.get(focused);
@@ -8653,6 +8655,13 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             report(n, focused ? Protocol.EVENT_FOCUS : Protocol.EVENT_BLUR);
         });
         return field;
+    }
+
+    /** Hides the IME after a batch deleted the field it typed into, which Android leaves up, unless another field has the focus or is about to take it. */
+    private void hideOrphanedKeyboard() {
+        if (pendingFocusView != null) return;
+        View focused = getRootView().findFocus();
+        if (focused == null || !focused.onCheckIsTextEditor()) ime.hideSoftInputFromWindow(getWindowToken(), 0);
     }
 
     /** Hides the IME and gives focus back to the host, so keys still reach it and no other field takes focus. */
