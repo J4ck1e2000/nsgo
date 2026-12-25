@@ -2,6 +2,7 @@ package driver
 
 import (
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -260,5 +261,49 @@ func BenchmarkTrackedShapesReused(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		drawShapeFrame(d, i+1)
+	}
+}
+
+// FillRect and StrokeRect record a frame with no allocation in a reused
+// Drawing.
+func TestFillRectAndStrokeRectZeroAllocInReusedDrawing(t *testing.T) {
+	d := NewDrawing(nil)
+	frame := func() {
+		d.Reset()
+		d.SetFillColor(RGB(0x202030)).SetStrokeColor(RGB(0xffffff))
+		for i := range 50 {
+			x, y := float32(i%10)*12, float32(i/10)*12
+			d.FillRect(x, y, 10, 10)
+			d.StrokeRect(x, y, 10, 10)
+		}
+	}
+	frame()
+	allocs := testing.AllocsPerRun(20, frame)
+	if allocs != 0 {
+		t.Fatalf("FillRect and StrokeRect in a reused Drawing allocated %.2f times per frame, want 0", allocs)
+	}
+}
+
+// FillRect and StrokeRect record the ops a filled or stroked Path records
+// and leave the current path as it was.
+func TestFillRectRecordsThePathOps(t *testing.T) {
+	for _, dither := range []bool{false, true} {
+		build := func(rect func(*Drawing)) *Drawing {
+			d := &Drawing{}
+			d.SetDither(dither).BeginPath().MoveTo(1, 2)
+			rect(d)
+			d.LineTo(3, 4).Fill()
+			return d
+		}
+		filled := build(func(d *Drawing) { d.FillRect(5, 6, 10, 20) })
+		wantFilled := build(func(d *Drawing) { d.FillPath(new(Path).Rect(5, 6, 10, 20), NonZero) })
+		if !reflect.DeepEqual(filled.Ops, wantFilled.Ops) {
+			t.Errorf("dither=%v: FillRect ops differ from FillPath's:\n got %+v\nwant %+v", dither, filled.Ops, wantFilled.Ops)
+		}
+		stroked := build(func(d *Drawing) { d.StrokeRect(5, 6, 10, 20) })
+		wantStroked := build(func(d *Drawing) { d.StrokePath(new(Path).Rect(5, 6, 10, 20)) })
+		if !reflect.DeepEqual(stroked.Ops, wantStroked.Ops) {
+			t.Errorf("dither=%v: StrokeRect ops differ from StrokePath's:\n got %+v\nwant %+v", dither, stroked.Ops, wantStroked.Ops)
+		}
 	}
 }

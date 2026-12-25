@@ -2288,12 +2288,26 @@ func (c *TextMetricsCache) firstLine(engine TextEngine, text string, font Font) 
 // FillRect fills a rectangle with the fill paint, leaving the current
 // path as it is.
 func (d *Drawing) FillRect(x, y, w, h float32) *Drawing {
-	return d.FillPath(new(Path).Rect(x, y, w, h), NonZero)
+	return d.withRect(x, y, w, h, DrawOp{Kind: DrawFill})
 }
 
 // StrokeRect strokes a rectangle, leaving the current path as it is.
 func (d *Drawing) StrokeRect(x, y, w, h float32) *Drawing {
-	return d.StrokePath(new(Path).Rect(x, y, w, h))
+	return d.withRect(x, y, w, h, DrawOp{Kind: DrawStroke})
+}
+
+// withRect records use on the rectangle x, y, w, h as the path, leaving
+// the current path as withPath does.
+func (d *Drawing) withRect(x, y, w, h float32, use DrawOp) *Drawing {
+	t := d.tracked()
+	d.noBind = false
+	use.SetDither(d.dither && use.Kind.Paints())
+	d.Ops = append(d.Ops, DrawOp{Kind: DrawBeginPath}, DrawOp{Kind: DrawRect, X: x, Y: y, W: w, H: h}, use, DrawOp{Kind: DrawBeginPath})
+	// The track skips them: a path's ops change neither the transform
+	// nor the current path.
+	t.at = len(d.Ops)
+	d.pathAside = len(t.pathOps) > 0
+	return d
 }
 
 // Clear makes a rectangle transparent.
