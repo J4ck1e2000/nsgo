@@ -152,6 +152,97 @@ func TestSidebarSectionStates(t *testing.T) {
 	}
 }
 
+// TestSidebarDuplicateSectionTitles reaches every item of sections sharing
+// a title with Up, Down, Home and End, whether they are given or returned.
+func TestSidebarDuplicateSectionTitles(t *testing.T) {
+	sections := []SidebarSection{
+		{Title: "deploy", Items: []SidebarItem{{ID: "a1", Text: "a1", TestID: "a1"}, {ID: "a2", Text: "a2", TestID: "a2"}}},
+		{Title: "deploy", Items: []SidebarItem{{ID: "b1", Text: "b1", TestID: "b1"}, {ID: "b2", Text: "b2", TestID: "b2"}}},
+		{Title: "deploy", Items: []SidebarItem{{ID: "c1", Text: "c1", TestID: "c1"}, {ID: "c2", Text: "c2", TestID: "c2"}}},
+	}
+	for _, dynamic := range []bool{false, true} {
+		name := "Sections"
+		if dynamic {
+			name = "SectionsFunc"
+		}
+		t.Run(name, func(t *testing.T) {
+			var selected *core.Signal[string]
+			app, _ := start(t, envs()[0].Environment, func(cx *core.Scope) core.Node {
+				selected = core.NewSignal(cx, "a1")
+				sidebar := Sidebar{Selected: selected.Get, OnSelect: selected.Set}
+				if dynamic {
+					sidebar.SectionsFunc = func() []SidebarSection { return sections }
+				} else {
+					sidebar.Sections = sections
+				}
+				return core.View{Style: core.Style{Height: core.Pt(400)}, Children: []core.Node{sidebar}}
+			})
+			app.Press("a1")
+			for _, want := range []string{"a2", "b1", "b2", "c1", "c2", "c2"} {
+				app.Key("down")
+				if got := selected.GetUntracked(); got != want {
+					t.Fatalf("down selected %q, want %q", got, want)
+				}
+			}
+			for _, want := range []string{"c1", "b2", "b1", "a2", "a1", "a1"} {
+				app.Key("up")
+				if got := selected.GetUntracked(); got != want {
+					t.Fatalf("up selected %q, want %q", got, want)
+				}
+			}
+			app.Key("end")
+			if got := selected.GetUntracked(); got != "c2" {
+				t.Fatalf("end selected %q, want c2", got)
+			}
+			app.Key("home")
+			if got := selected.GetUntracked(); got != "a1" {
+				t.Fatalf("home selected %q, want a1", got)
+			}
+		})
+	}
+}
+
+// TestSidebarSectionKeyStable keeps a unique title's key and open state
+// while equal-titled and other sections are added, removed or reordered.
+func TestSidebarSectionKeyStable(t *testing.T) {
+	type spec struct{ title, id string }
+	var sections *core.Signal[[]spec]
+	app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		sections = core.NewSignalFunc(cx, []spec{{"deploy", "d1"}, {"Settings", "s1"}, {"deploy", "d2"}}, slices.Equal)
+		return core.View{Style: core.Style{Height: core.Pt(400)}, Children: []core.Node{
+			Sidebar{SectionsFunc: func() []SidebarSection {
+				var list []SidebarSection
+				for _, sp := range sections.Get() {
+					list = append(list, SidebarSection{Title: sp.title, Collapsible: sp.title == "Settings",
+						Items: []SidebarItem{{ID: sp.id, Text: sp.id, TestID: sp.id}}})
+				}
+				return list
+			}},
+		}}
+	})
+	title := app.Find("role:button Settings").ID
+	app.Press("role:button Settings")
+	app.Settle()
+	app.FastForward(time.Second)
+	if app.Exists("s1") {
+		t.Fatal("the unique-titled section did not fold")
+	}
+	for _, order := range [][]spec{
+		{{"deploy", "d1"}, {"deploy", "d2"}, {"Settings", "s1"}, {"deploy", "d3"}},
+		{{"Settings", "s1"}, {"deploy", "d1"}},
+		{{"deploy", "d2"}, {"Settings", "s1"}, {"deploy", "d1"}, {"deploy", "d4"}},
+	} {
+		app.Post(func() { sections.Set(order) })
+		app.Settle()
+		if got := app.Find("role:button Settings").ID; got != title {
+			t.Fatalf("sections %v rebuilt the unique title: %v -> %v", order, title, got)
+		}
+		if app.Exists("s1") {
+			t.Fatalf("sections %v opened the folded section", order)
+		}
+	}
+}
+
 // TestSidebarTitleTakesNoRoom keeps a collapsible section where a plain
 // one is, and shows its arrow only under the pointer on desktops.
 func TestSidebarTitleTakesNoRoom(t *testing.T) {
