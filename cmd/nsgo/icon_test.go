@@ -778,3 +778,97 @@ func TestSVGAppIconRasterization(t *testing.T) {
 		t.Fatalf("unsupported SVG error = %v, want error naming bad.svg", err)
 	}
 }
+
+func missingActoolContext(t *testing.T) context.Context {
+	t.Helper()
+	return withProcessRunner(t, func(_ context.Context, cmd processCommand) ([]byte, error) {
+		if cmd.name != "xcrun" || strings.Join(cmd.args, " ") != "actool --version" {
+			t.Fatalf("missing actool ran %s %q", cmd.name, cmd.args)
+		}
+		return nil, errors.New("xcrun: error: unable to find utility \"actool\"")
+	})
+}
+
+func TestWriteMacIconMissingActoolFallsBackToICNS(t *testing.T) {
+	ctx := missingActoolContext(t)
+	dir := t.TempDir()
+	icon := filepath.Join(dir, "AppIcon.icon")
+	if err := os.Mkdir(icon, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sibling := strings.TrimSuffix(icon, ".icon") + ".icns"
+	want := []byte("sibling icns")
+	if err := os.WriteFile(sibling, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTestIconPNG(t, filepath.Join(dir, "Icon.png"))
+	p := &project{}
+	p.Icon.Apple = icon
+	p.Icon.PNG = filepath.Join(dir, "Icon.png")
+	resources := t.TempDir()
+	warnings := beginWarningCapture()
+	plist, err := writeMacIcon(ctx, p, resources)
+	warns := warnings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plist != iconFilePlist {
+		t.Errorf("plist = %q, want %q", plist, iconFilePlist)
+	}
+	data, err := os.ReadFile(filepath.Join(resources, "AppIcon.icns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, want) {
+		t.Errorf("fallback icon = %q, want the sibling .icns", data)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "actool is unavailable") || !strings.Contains(warns[0], ".icns") {
+		t.Errorf("warnings = %q, want one naming the sibling .icns", warns)
+	}
+}
+
+func TestWriteMacIconMissingActoolFallsBackToPNG(t *testing.T) {
+	ctx := missingActoolContext(t)
+	dir := t.TempDir()
+	icon := filepath.Join(dir, "AppIcon.icon")
+	if err := os.Mkdir(icon, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestIconPNG(t, filepath.Join(dir, "Icon.png"))
+	p := &project{}
+	p.Icon.Apple = icon
+	p.Icon.PNG = filepath.Join(dir, "Icon.png")
+	resources := t.TempDir()
+	warnings := beginWarningCapture()
+	if _, err := writeMacIcon(ctx, p, resources); err != nil {
+		t.Fatal(err)
+	}
+	warns := warnings()
+	data, err := os.ReadFile(filepath.Join(resources, "AppIcon.icns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := icns(testIcon(64)); !bytes.Equal(data, want) {
+		t.Error("fallback is not the PNG icon encoded as an icns")
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "Icon.png") {
+		t.Errorf("warnings = %q, want one naming Icon.png", warns)
+	}
+}
+
+func TestWriteMacIconMissingActoolNeedsFallback(t *testing.T) {
+	ctx := missingActoolContext(t)
+	icon := filepath.Join(t.TempDir(), "AppIcon.icon")
+	if err := os.Mkdir(icon, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &project{}
+	p.Icon.Apple = icon
+	resources := t.TempDir()
+	if _, err := writeMacIcon(ctx, p, resources); err == nil || !strings.Contains(err.Error(), "Xcode 26") {
+		t.Errorf("error = %v, want an Xcode 26 requirement", err)
+	}
+	if _, err := os.Stat(filepath.Join(resources, "AppIcon.icns")); !os.IsNotExist(err) {
+		t.Errorf("fallback icon exists: %v", err)
+	}
+}

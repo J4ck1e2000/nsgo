@@ -274,8 +274,9 @@ func scaledTo(img image.Image, w, h int) *image.NRGBA {
 
 // writeMacIcon puts the app's icon into a macOS bundle's Resources and
 // returns the Info.plist entries naming it. An Icon Composer .icon
-// compiles with actool on Xcode 26 or later; older Xcode uses a sibling
-// .icns or the PNG. An .icns is copied, and a PNG becomes an .icns.
+// compiles with actool on Xcode 26 or later; without it or on older Xcode,
+// a sibling .icns or the PNG or SVG is used. An .icns is copied, and a PNG
+// or SVG becomes an .icns.
 func writeMacIcon(ctx context.Context, p *project, resources string) (string, error) {
 	minimum, err := p.appleMinimum(nil)
 	if err != nil {
@@ -285,7 +286,11 @@ func writeMacIcon(ctx context.Context, p *project, resources string) (string, er
 	case ".icon":
 		version, err := actoolVersion(ctx)
 		if err != nil {
-			return "", err
+			if ctx.Err() != nil {
+				return "", err
+			}
+			// A Mac without Xcode has no actool, so the bundle uses its other icon.
+			return fallbackMacIcon(ctx, p, resources, "Xcode's actool is unavailable")
 		}
 		supported, err := actoolSupportsIconComposer(version)
 		if err != nil {
@@ -294,22 +299,7 @@ func writeMacIcon(ctx context.Context, p *project, resources string) (string, er
 		if supported {
 			return compileAssetsWith(ctx, version, []string{p.Icon.Apple}, iconAssetName(p.Icon.Apple), resources, "macosx", minimum, nil)
 		}
-		fallback := strings.TrimSuffix(p.Icon.Apple, ".icon") + ".icns"
-		if data, err := os.ReadFile(fallback); err == nil {
-			warnIn(ctx, "Xcode's actool does not support Icon Composer icons; using %s instead of %s", rel(fallback), rel(p.Icon.Apple))
-			return iconFilePlist, os.WriteFile(filepath.Join(resources, "AppIcon.icns"), data, 0o644)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		img, err := p.iconImage()
-		if err != nil {
-			return "", err
-		}
-		if img == nil {
-			return "", fmt.Errorf("the Icon Composer app icon needs Xcode 26 or later; provide %s or a PNG/SVG icon", rel(fallback))
-		}
-		warnIn(ctx, "Xcode's actool does not support Icon Composer icons; using %s instead of %s", rel(p.defaultIconPath()), rel(p.Icon.Apple))
-		return iconFilePlist, os.WriteFile(filepath.Join(resources, "AppIcon.icns"), icns(img), 0o644)
+		return fallbackMacIcon(ctx, p, resources, "Xcode's actool does not support Icon Composer icons")
 	case ".icns":
 		data, err := os.ReadFile(p.Icon.Apple)
 		if err != nil {
@@ -321,6 +311,28 @@ func writeMacIcon(ctx context.Context, p *project, resources string) (string, er
 	if img == nil || err != nil {
 		return "", err
 	}
+	return iconFilePlist, os.WriteFile(filepath.Join(resources, "AppIcon.icns"), icns(img), 0o644)
+}
+
+// fallbackMacIcon puts a sibling .icns or the app's PNG or SVG into the
+// bundle when actool cannot compile the Icon Composer icon; why says what
+// actool lacked.
+func fallbackMacIcon(ctx context.Context, p *project, resources, why string) (string, error) {
+	fallback := strings.TrimSuffix(p.Icon.Apple, ".icon") + ".icns"
+	if data, err := os.ReadFile(fallback); err == nil {
+		warnIn(ctx, "%s; using %s instead of %s", why, rel(fallback), rel(p.Icon.Apple))
+		return iconFilePlist, os.WriteFile(filepath.Join(resources, "AppIcon.icns"), data, 0o644)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	img, err := p.iconImage()
+	if err != nil {
+		return "", err
+	}
+	if img == nil {
+		return "", fmt.Errorf("the Icon Composer app icon needs Xcode 26 or later; provide %s or a PNG/SVG icon", rel(fallback))
+	}
+	warnIn(ctx, "%s; using %s instead of %s", why, rel(p.defaultIconPath()), rel(p.Icon.Apple))
 	return iconFilePlist, os.WriteFile(filepath.Join(resources, "AppIcon.icns"), icns(img), 0o644)
 }
 
