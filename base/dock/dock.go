@@ -336,8 +336,10 @@ func (r *AreaRef) GroupOf(key string) (uint64, bool) {
 // How far a pointer drags a tab before it moves, and the share of a
 // group's content along each edge where a drop splits it.
 const (
-	dockDragSlop  core.Points = 4
-	dockSplitZone             = 0.35
+	// dockDragSlop is how far a mouse drags a tab before it moves, and dockTouchDragSlop a finger's: a finger wobbles more in a press, and touch scrolling starts at 10.
+	dockDragSlop      core.Points = 4
+	dockTouchDragSlop core.Points = 8
+	dockSplitZone                 = 0.35
 )
 
 // dockArea is a mounted Area.
@@ -1198,7 +1200,11 @@ func (a *dockArea) tab(cx *core.Scope, g *dockGroup, group uint64, key string, i
 				}
 				if desktop {
 					d := e.Gesture.Delta
-					return d.X*d.X+d.Y*d.Y >= dockDragSlop*dockDragSlop
+					slop := dockDragSlop
+					if e.Pointer == core.PointerTouch {
+						slop = dockTouchDragSlop
+					}
+					return d.X*d.X+d.Y*d.Y >= slop*slop
 				}
 				return a.armed == key
 			}}},

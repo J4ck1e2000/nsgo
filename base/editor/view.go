@@ -388,8 +388,13 @@ func (e *ed) textArea() core.Node {
 			e.sinkRef.Focus()
 			e.textPress(ev.Position, ev.PagePosition, ev.Modifiers, ev.Clicks)
 		}
-		// A drag extends what the press selected.
-		box.Responder = &core.Responder{Claims: []core.TouchClaim{{OnMove: true}},
+		// Only a press of the text drags: claiming one of a block's control
+		// would cancel its press for a pointer that moves a little. The
+		// touch starts before its press is reported, so its start forgets
+		// the press before.
+		box.Responder = &core.Responder{Claims: []core.TouchClaim{
+			{Capture: true, Ask: func(core.ResponderEvent) bool { e.unit = 0; return false }},
+			{OnMove: true, Ask: func(core.ResponderEvent) bool { return e.unit != 0 }}},
 			OnMove:      func(ev core.ResponderEvent) { e.dragMove(ev.Position) },
 			OnRelease:   func(core.ResponderEvent) { e.dragEnd() },
 			OnTerminate: func(core.ResponderEvent) { e.dragEnd() }}
