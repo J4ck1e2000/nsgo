@@ -375,20 +375,7 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 				if baseKey == "" {
 					baseKey = "#" + strconv.Itoa(i)
 				}
-				k := baseKey
-				if n := seen[baseKey]; n > 0 {
-					for {
-						k = baseKey + "#" + strconv.Itoa(n)
-						if seen[k] == 0 {
-							break
-						}
-						n++
-					}
-				}
-				seen[baseKey]++
-				if k != baseKey {
-					seen[k]++
-				}
+				k := numberedKey(seen, baseKey)
 				out = append(out, keyedSidebarItem{key: k, item: it})
 				list = append(list, it.ID)
 			}
@@ -432,10 +419,11 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 	}
 	body := core.Each(func() []keyedSection {
 		sections := list()
+		seen := make(map[string]int, len(sections))
 		all := make([]keyedSection, 0, len(sections))
 		next := make([]string, 0, len(sections))
 		for i, sec := range sections {
-			k := sec.key(i)
+			k := numberedKey(seen, sec.key(i))
 			all, next = append(all, keyedSection{k, sec}), append(next, k)
 		}
 		keys = next
@@ -468,6 +456,26 @@ type keyedSection struct {
 type keyedSidebarItem struct {
 	key  string
 	item SidebarItem
+}
+
+// numberedKey is baseKey, numbered with #n when it or that number came
+// before in seen, and records it in seen.
+func numberedKey(seen map[string]int, baseKey string) string {
+	k := baseKey
+	if n := seen[baseKey]; n > 0 {
+		for {
+			k = baseKey + "#" + strconv.Itoa(n)
+			if seen[k] == 0 {
+				break
+			}
+			n++
+		}
+	}
+	seen[baseKey]++
+	if k != baseKey {
+		seen[k]++
+	}
+	return k
 }
 
 // key is what keeps the section at i while the sections change: its title
