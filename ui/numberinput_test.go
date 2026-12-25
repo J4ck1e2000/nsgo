@@ -306,3 +306,60 @@ func TestNumberInputNarrowWidthKeepsSteppers(t *testing.T) {
 		}
 	})
 }
+
+// TestNumberInputLive reports a number in range as it is typed, without
+// reporting one out of range, and still rounds and holds it on commit.
+func TestNumberInputLiveReportsTypedNumbers(t *testing.T) {
+	var value *core.Signal[float64]
+	var reported []float64
+	app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, 1.0)
+		return NumberInput{TestID: "number", Label: "Count", Value: value.Get, OnChange: func(v float64) {
+			reported = append(reported, v)
+			value.Set(v)
+		}, Min: 1, Max: 100, Live: true}
+	})
+	app.Clear("label:Count")
+	app.Type("label:Count", "8")
+	if len(reported) != 1 || reported[0] != 8 || value.Get() != 8 {
+		t.Fatalf("typing 8 reported %v, value = %v; want [8] and 8", reported, value.Get())
+	}
+	if got := app.Find("label:Count").Text; got != "8" {
+		t.Fatalf("the field shows %q while typing, want 8", got)
+	}
+	app.Clear("label:Count")
+	app.Type("label:Count", "200")
+	if len(reported) == 0 || reported[len(reported)-1] != 20 {
+		t.Fatalf("typing 200 reported %v; want the last in-range value 20 and no 200", reported)
+	}
+	if got := app.Find("label:Count").Text; got != "200" {
+		t.Fatalf("the field shows %q while typing 200, want the text left alone", got)
+	}
+	app.Submit("label:Count")
+	if value.Get() != 100 || app.Find("label:Count").Text != "100" {
+		t.Fatalf("after Return value = %v showing %q, want 100 clamped", value.Get(), app.Find("label:Count").Text)
+	}
+}
+
+// Without Live, typing does not call OnChange until the field is left or
+// Return pressed.
+func TestNumberInputWithoutLiveReportsOnCommit(t *testing.T) {
+	var value *core.Signal[float64]
+	reported := 0
+	app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, 1.0)
+		return NumberInput{TestID: "number", Label: "Count", Value: value.Get, OnChange: func(v float64) {
+			reported++
+			value.Set(v)
+		}, Min: 1, Max: 100}
+	})
+	app.Clear("label:Count")
+	app.Type("label:Count", "8")
+	if reported != 0 || value.Get() != 1 {
+		t.Fatalf("typing without Live reported %d times, value = %v; want 0 and 1", reported, value.Get())
+	}
+	app.Submit("label:Count")
+	if reported != 1 || value.Get() != 8 {
+		t.Fatalf("after Return reported %d times, value = %v; want 1 and 8", reported, value.Get())
+	}
+}

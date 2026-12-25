@@ -15,7 +15,8 @@ import (
 // its end, or a minus and a plus in the touch form (SetAdapt). What is typed
 // is read as the field is left or Return pressed, and kept to the range
 // and rounded unless NoSnap is set; text that is no number gives the value
-// back. A drag across its Leading handle scrubs it.
+// back. With Live, a number in range is reported as it is typed too. A drag
+// across its Leading handle scrubs it.
 type NumberInput struct {
 	// Ref is the field's; LabelledBy and Invalid are a core.Input's.
 	Ref        *core.Ref
@@ -32,6 +33,9 @@ type NumberInput struct {
 	Precision float64
 	// NoSnap leaves typed values unrounded, but still holds them to the range.
 	NoSnap bool
+	// Live reports a number in range as OnChange as it is typed, leaving
+	// the field's text alone until the field is left or Return pressed.
+	Live bool
 	// Format writes the value, with the decimals of the rounding grid when
 	// nil, or the shortest round-trip decimal with NoSnap. Changes to
 	// signals Format reads refresh the shown value outside editing.
@@ -106,7 +110,7 @@ func (n NumberInput) Render(cx *core.Scope) core.Node {
 		}
 	}
 	number := func(v float64) func() *float64 { return func() *float64 { return &v } }
-	in := base.NumberInput{OnFocusIn: n.OnFocusIn, OnFocusOut: n.OnFocusOut, Ref: n.Ref, LabelledBy: n.LabelledBy, Invalid: n.Invalid, Format: format, Parse: parse, OnCommit: true,
+	in := base.NumberInput{OnFocusIn: n.OnFocusIn, OnFocusOut: n.OnFocusOut, Ref: n.Ref, LabelledBy: n.LabelledBy, Invalid: n.Invalid, Format: format, Parse: parse, OnCommit: true, Live: n.Live,
 		Snap: !n.NoSnap, Precision: precision, Step: n.step, Disabled: n.Disabled, Label: n.Label, LabelFunc: n.LabelFunc, TestID: n.TestID,
 		ControlsRight: true, IncrementLabel: n.IncrementLabel, DecrementLabel: n.DecrementLabel,
 		Value: func() *float64 {
