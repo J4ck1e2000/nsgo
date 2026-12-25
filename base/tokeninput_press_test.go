@@ -7,8 +7,8 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// pressForms are the ways a press reaches token input: a mouse, a finger on a
-// desktop's touchscreen and a phone's finger.
+// tokenPressForms are the ways a press reaches token input: a mouse, a finger
+// on a desktop's touchscreen and a phone's finger.
 var tokenPressForms = []struct {
 	name    string
 	env     core.Environment

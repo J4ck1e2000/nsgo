@@ -390,7 +390,7 @@ type dv struct {
 	anchor int
 	selRev *core.Signal[int]
 	// gutterRow is one more than the row whose number a press is on, 0 for
-	// none: a drag claims the gutter once it leaves that row.
+	// none (dragsNumbers).
 	gutterRow int
 	hovered   *core.Signal[LineRange]
 	// rowSel is the rows the text selection touches. onActions says the
@@ -1479,15 +1479,13 @@ func (v *dv) side(side int) core.Node {
 		Children: []core.Node{v.rowsOf(func(i int, r row) core.Node { return v.gutterPiece(i, r, side) })},
 	}
 	if desktop {
-		// A drag over the numbers selects the lines it goes over, once it
-		// leaves the number it started on: a wobble on a number is still its
-		// press.
+		// A drag over the numbers selects the lines it goes over. The touch
+		// starts before its press is reported, so its start forgets the
+		// press before.
 		gutter.Responder = &core.Responder{
 			Claims: []core.TouchClaim{
 				{Capture: true, Ask: func(core.ResponderEvent) bool { v.gutterRow = 0; return false }},
-				{OnMove: true, Ask: func(ev core.ResponderEvent) bool {
-					return v.gutterRow != 0 && v.rowAt(float32(ev.Position.Y)) != v.gutterRow-1
-				}}},
+				{OnMove: true, Ask: v.dragsNumbers}},
 			OnMove: func(ev core.ResponderEvent) { v.dragLines(float32(ev.Position.Y)) }}
 	}
 	rows := core.View{

@@ -50,7 +50,7 @@ func TestDockRenderTabPressThroughAWobble(t *testing.T) {
 	for _, form := range dockPressForms {
 		wobbles := []core.Point{{}, {X: 2}}
 		if form.pointer == core.PointerTouch {
-			wobbles = append(wobbles, core.Point{X: 6})
+			wobbles = append(wobbles, core.Point{X: 6}, core.Point{X: 8})
 		}
 		for _, by := range wobbles {
 			t.Run(form.name+"/"+dockPointName(by), func(t *testing.T) {
@@ -106,6 +106,8 @@ func dockPointName(p core.Point) string {
 		return "x2"
 	case (core.Point{X: 6}):
 		return "x6"
+	case (core.Point{X: 8}):
+		return "x8"
 	}
 	return "moved"
 }
