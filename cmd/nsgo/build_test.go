@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"debug/pe"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
@@ -414,6 +418,36 @@ func TestPageCSSOverscrollBehavior(t *testing.T) {
 			}
 			if tc.wantBg != "" && !strings.Contains(css, tc.wantBg) {
 				t.Errorf("pageCSS missing %q:\n%s", tc.wantBg, css)
+			}
+		})
+	}
+}
+
+// Whichever architecture of macos_universal fails first, the error reported
+// is its failure, not the cancellation of the other build.
+func TestBuildMacUniversalReportsTheFirstFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, failing, message string
+	}{
+		{"amd64 fails first", "amd64", "the asset catalog needs Xcode's actool"},
+		{"arm64 fails first", "arm64", "undefined: broken"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := errors.New(tc.message)
+			var both sync.WaitGroup
+			both.Add(2)
+			build := func(ctx context.Context, _ *project, _, arch string) (string, error) {
+				both.Done()
+				both.Wait()
+				if arch == tc.failing {
+					return "", want
+				}
+				<-ctx.Done()
+				return "", fmt.Errorf("go build failed: %w", ctx.Err())
+			}
+			err := buildMacUniversalWith(t.Context(), &project{Name: "Demo"}, t.TempDir(), build)
+			if !errors.Is(err, want) {
+				t.Fatalf("error = %v, want the first failure %q", err, tc.message)
 			}
 		})
 	}

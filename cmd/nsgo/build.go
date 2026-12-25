@@ -604,14 +604,19 @@ func buildTarget(ctx context.Context, p *project, target, dir string) error {
 
 // buildMacUniversal joins the two macOS app builds before the bundle is signed and packaged. Each architecture is built through the normal pipeline first, so resources, widgets and optional libraries keep the same inputs as their single-architecture counterparts.
 func buildMacUniversal(ctx context.Context, p *project, dir string) error {
+	return buildMacUniversalWith(ctx, p, dir, buildMacApp)
+}
+
+// buildMacUniversalWith is buildMacUniversal with the per-architecture build, which tests replace.
+func buildMacUniversalWith(ctx context.Context, p *project, dir string, build func(context.Context, *project, string, string) (string, error)) error {
 	p.noticeArchitectures = []string{"arm64", "amd64"}
 	work, err := os.MkdirTemp(dir, ".universal-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
-	archCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	archCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	perArchWorkers := compileWorkers(2)
 	if p.buildParallel > 0 {
 		perArchWorkers = max(1, p.buildParallel/2)
@@ -626,22 +631,27 @@ func buildMacUniversal(ctx context.Context, p *project, dir string) error {
 		wg             sync.WaitGroup
 	)
 	wg.Go(func() {
-		arm, armErr = buildMacApp(archCtx, &armP, filepath.Join(work, "arm64"), "arm64")
+		arm, armErr = build(archCtx, &armP, filepath.Join(work, "arm64"), "arm64")
 		if armErr != nil {
-			cancel()
+			cancel(armErr)
 		}
 	})
 	wg.Go(func() {
-		x64, x64Err = buildMacApp(archCtx, &x64P, filepath.Join(work, "x64"), "amd64")
+		x64, x64Err = build(archCtx, &x64P, filepath.Join(work, "x64"), "amd64")
 		if x64Err != nil {
-			cancel()
+			cancel(x64Err)
 		}
 	})
 	wg.Wait()
-	if armErr != nil {
-		return armErr
-	}
-	if x64Err != nil {
+	// The first failure cancels the other build, whose error is then only
+	// the cancellation; report the cause that stopped it.
+	if armErr != nil || x64Err != nil {
+		if cause := context.Cause(archCtx); cause != nil {
+			return cause
+		}
+		if armErr != nil {
+			return armErr
+		}
 		return x64Err
 	}
 	p.thirdPartyNotices = armP.thirdPartyNotices
