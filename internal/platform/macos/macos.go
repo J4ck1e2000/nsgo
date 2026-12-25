@@ -4483,10 +4483,7 @@ func (v *view) canReleasePress() bool {
 	if root == nil {
 		return false
 	}
-	var modal *view
-	if n := len(s.modals); n > 0 {
-		modal = s.modals[n-1]
-	}
+	modal := s.newestModal()
 	inModal := modal == nil
 	reachedRoot := false
 	for cur := v; cur != nil; cur = cur.up {
