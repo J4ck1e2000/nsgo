@@ -1964,7 +1964,7 @@ func (v *rv) placeholder() core.Node {
 		return core.Text{Content: v.p.Placeholder, Class: v.p.Classes.Placeholder, PointerEvents: core.PointerEventsNone,
 			StyleFunc: func() core.Style {
 				v.geo.Get()
-				st := core.Style{Position: core.Absolute}
+				st := core.Style{Position: core.Absolute, PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight}}
 				if len(v.textblocks) > 0 {
 					if b, ok := v.boxOf(v.textblocks[0]); ok {
 						st.Left, st.Top = core.Pt(core.Points(b.X)), core.Pt(core.Points(b.Y))
@@ -1990,7 +1990,7 @@ func (v *rv) caret() core.Node {
 				v.compRev.Get()
 				r, _ := v.caretAt(v.s.State().Selection.Head())
 				return core.Style{Position: core.Absolute, Left: core.Pt(core.Points(r.X)), Top: core.Pt(core.Points(r.Y)),
-					Width: core.Pt(2), Height: core.Pt(core.Points(r.Height))}.Merge(v.looks.Get().Caret)
+					Width: core.Pt(2), Height: core.Pt(core.Points(r.Height)), PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight}}.Merge(v.looks.Get().Caret)
 			}}
 	}}
 }
@@ -2009,7 +2009,7 @@ func (v *rv) gapCursor() core.Node {
 				v.geo.Get()
 				r, _ := v.gapBox(v.s.State().Selection.Head())
 				return core.Style{Position: core.Absolute, Left: core.Pt(core.Points(r.X)), Top: core.Pt(core.Points(r.Y) - 1),
-					Width: core.Pt(20), Height: core.Pt(2)}.Merge(v.looks.Get().GapCursor)
+					Width: core.Pt(20), Height: core.Pt(2), PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight}}.Merge(v.looks.Get().GapCursor)
 			}}
 	}}
 }
@@ -2034,7 +2034,8 @@ func (v *rv) selectionLayer() core.Node {
 					r = all[i()]
 				}
 				return core.Style{Position: core.Absolute, Left: core.Pt(core.Points(r.X)), Top: core.Pt(core.Points(r.Y)),
-					Width: core.Pt(core.Points(r.Width)), Height: core.Pt(core.Points(r.Height))}.Merge(v.looks.Get().Selection)
+					Width: core.Pt(core.Points(r.Width)), Height: core.Pt(core.Points(r.Height)),
+					PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight}}.Merge(v.looks.Get().Selection)
 			}}
 	})
 }
