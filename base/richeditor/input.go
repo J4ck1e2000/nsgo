@@ -102,8 +102,9 @@ func (v *rv) sinkView() core.Node {
 				caret = 0
 			}
 			return core.Style{Position: core.Absolute, Left: core.Pt(core.Points(r.X)), Top: core.Pt(max(y, 0)), Width: core.Pt(1), Height: core.Pt(core.Points(max(r.Height, 1))),
-				Overflow: core.Hidden,
-				Color:    clear, Background: clear, SelectionColor: clear, CaretColor: caret, Padding: core.Edges{}, BorderWidth: 0}
+				PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight},
+				Overflow:      core.Hidden,
+				Color:         clear, Background: clear, SelectionColor: clear, CaretColor: caret, Padding: core.Edges{}, BorderWidth: 0}
 		}}
 	if v.access != nil {
 		field.AccessibilityDocument = v.accessibleDocument
