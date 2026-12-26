@@ -1018,6 +1018,12 @@ func TestCatalogFirstRun(t *testing.T) {
 	if !strings.Contains(string(mod), "github.com/example/dep") {
 		t.Errorf("go.mod lacks the third-party module:\n%s", mod)
 	}
+	// An unrelated in-module YAML directory is not the app's catalogs package
+	// and must not be treated as pendingCatalogs.
+	writeFiles(t, dir, map[string]string{"configs/prod.yaml": "port: 8080\n"})
+	if p.pendingCatalogs([]goPackage{{importPath: "example.com/first/configs", err: "no required module provides package example.com/first/configs; to add it:"}}) {
+		t.Error("pendingCatalogs matched a non-catalog YAML directory")
+	}
 }
 
 func TestWriteCatalogsCacheInvalidation(t *testing.T) {

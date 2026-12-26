@@ -109,35 +109,20 @@ func (p *project) appPackages(ctx context.Context, patterns ...string) ([]goPack
 	return goPackages(ctx, p.Dir, true, tags, patterns...)
 }
 
-// pendingCatalogs reports whether pkgs import a catalog package of the
-// app's module that the tool has yet to write. go list reports such a
+// pendingCatalogs reports whether pkgs import the app's catalogs package
+// before writeCatalogs has written its catalog_gen.go. go list reports such a
 // package as lacking a module because its directory holds only catalogs.
 func (p *project) pendingCatalogs(pkgs []goPackage) bool {
-	return slices.ContainsFunc(pkgs, func(g goPackage) bool {
-		return lacksModule(g.err) && p.catalogDir(g.importPath) != ""
-	})
-}
-
-// catalogDir returns the directory in the app's module of the package
-// importPath, when it holds catalogs.
-func (p *project) catalogDir(importPath string) string {
-	root := moduleRootOf(p.Dir)
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
-		return ""
+	if p.I18n.Dir == "" || !hasCatalogs(p.I18n.Dir) {
+		return false
 	}
-	mod, err := importPathOf(root)
+	importPath, err := importPathOf(p.I18n.Dir)
 	if err != nil {
-		return ""
+		return false
 	}
-	rel, ok := strings.CutPrefix(importPath, mod+"/")
-	if !ok {
-		return ""
-	}
-	dir := filepath.Join(root, filepath.FromSlash(rel))
-	if !hasCatalogs(dir) {
-		return ""
-	}
-	return dir
+	return slices.ContainsFunc(pkgs, func(g goPackage) bool {
+		return g.importPath == importPath && lacksModule(g.err)
+	})
 }
 
 // nsgoModule is NSGo's module path.
