@@ -55,6 +55,8 @@ type Options struct {
 	Appearance driver.Appearance
 	// Host names the global the loader keeps the page's host bridge in (host.go); without one the app has no host.
 	Host string
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 	// OS, when set and not OSWeb, is the platform the page runs as (--nsgo-os): the environment reports it, Simulated, with its idiom, phone for iOS and Android, desktop otherwise, rather than the one the desktop media query gives.
 	OS driver.OS
 	// Perf shows the performance monitor over the app (--nsgo-fps).
@@ -631,6 +633,9 @@ func open(app engine.App, opts Options, test *testOpen) *surface {
 		s.envPin = eopts.Pin
 		// The page's size, which the test sets, is the surface's.
 		eopts.Size = s.size()
+	}
+	if opts.OnError != nil {
+		eopts.Host.OnError = opts.OnError
 	}
 	s.engine = engine.Start(s, app, eopts)
 	if s.perf != nil {

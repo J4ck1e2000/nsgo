@@ -24,8 +24,8 @@ type View struct {
 // the app starts once it is there, so settings made before are in its
 // first frame. Component, Fonts, Appearance, Parent, DataDir, OnError and
 // HostChannel apply; WindowMaterial, WindowSize and HideDock are
-// Run's, as are the engine's command-line flags (--nsgo-fps). Close the
-// view when the host is done with it.
+// Run's, as are the engine's command-line flags (--nsgo-fps). OnError
+// applies to Run's app too. Close the view when the host is done with it.
 func NewView(app App, opts ...Option) *View {
 	o := options{platform: backend.Options{Appearance: startAppearance()}}
 	for _, fn := range opts {
@@ -93,10 +93,11 @@ func DataDir(dir string) Option {
 	return func(o *options) { o.dataDir = dir }
 }
 
-// OnError has fn hear each failure a view's app does not catch with a
-// core.Catch, on the app's goroutine; it must not block.
+// OnError has fn hear each failure Run's or NewView's app does not catch
+// with a core.Catch, after it is logged and on the app's goroutine; it must
+// not block. A panic reaches fn as a *core.PanicError with its stack.
 func OnError(fn func(error)) Option {
-	return func(o *options) { o.onError = fn }
+	return func(o *options) { o.onError = fn; o.platform.OnError = fn }
 }
 
 // HostChannel has a view use h as its channel to the host, made before

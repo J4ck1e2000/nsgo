@@ -688,6 +688,8 @@ type Options struct {
 	Appearance driver.Appearance
 	// Perf shows the performance monitor over the app (perf.go).
 	Perf bool
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 	// Updates is how the app updates (updates.go).
 	Updates updates.Config
 }
@@ -719,7 +721,7 @@ func useMainBundleResources() {
 func newSurface(root engine.App, opts Options) *surface {
 	s := &surface{app: root, id: opts.ID, epoch: time.Now(), motions: map[*view]*apple.LayoutMotion{}, appearance: opts.Appearance,
 		components: opts.Components, unknown: map[string]bool{}, accessories: map[driver.NodeID]*view{}, ownTexts: map[driver.NodeID]*view{},
-		perfOn: opts.Perf}
+		perfOn: opts.Perf, host: engine.HostOptions{OnError: opts.OnError}}
 	if automationBuild {
 		// nsgo dev's automation answers alerts as a test does.
 		s.alerts = map[uint32]shownAlert{}
@@ -753,7 +755,7 @@ func sceneWillConnect(self objc.ID, _ objc.SEL, scene, session, options objc.ID)
 	case runner.native == 0 || !multipleScenes() || runner.discarded && runner.window == 0:
 		s = runner
 	default:
-		s = newSurface(runner.app, Options{ID: runner.id, Components: runner.components, Appearance: runner.appearance})
+		s = newSurface(runner.app, Options{ID: runner.id, Components: runner.components, Appearance: runner.appearance, OnError: runner.host.OnError})
 		s.test = runner.test
 		scenes = append(scenes, s)
 	}

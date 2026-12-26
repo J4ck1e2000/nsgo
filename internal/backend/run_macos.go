@@ -24,7 +24,7 @@ func run(root engine.App, app func(*core.Scope), o Options) {
 	opts := macos.Options{
 		Updates: config, Title: name, Width: o.Width, Height: o.Height, Frame: o.Frame, ID: id,
 		Hidden:     o.Hidden,
-		Components: o.Components, Perf: o.Monitor, Material: o.Material, Constraints: o.Constraints, Fonts: o.Fonts,
+		Components: o.Components, OnError: o.OnError, Perf: o.Monitor, Material: o.Material, Constraints: o.Constraints, Fonts: o.Fonts,
 		Appearance: o.Appearance, HideDock: o.HideDock, LaunchedAtLogin: launch.launchedAtLogin,
 		InstanceKey: o.InstanceKey, LaunchFiles: o.LaunchFiles, LaunchData: o.LaunchData, SkipSingleInstance: dev.Build, StrictSingleInstance: strictInstance(),
 		Transparent: o.Transparent, NoShadow: o.NoShadow, SkipTaskbar: o.SkipTaskbar, ExcludeFromCapture: o.ExcludeFromCapture, Maximized: o.Maximized, TitleBar: o.TitleBar, TitleBarHeight: o.TitleBarHeight,

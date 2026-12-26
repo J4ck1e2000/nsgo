@@ -113,6 +113,8 @@ type Options struct {
 	DockTask string
 	// LaunchedAtLogin says the login item started this process.
 	LaunchedAtLogin bool
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 	// Host is what an embedding host gives the view (NewView), and Parent
 	// the HWND of the window it is a child window of.
 	Host   engine.HostOptions
@@ -1298,6 +1300,10 @@ var classRegistered bool
 
 // startEngine starts app's engine at size.
 func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
+	host := opts.Host
+	if opts.OnError != nil {
+		host.OnError = opts.OnError
+	}
 	eopts := engine.Options{
 		ReadAsset:         imageload.ReadAsset,
 		ReadAssetProgress: imageload.ReadAssetProgress,
@@ -1307,7 +1313,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 		NetworkWatcher:    networkWatcher{},
 		EnvProbe:          winEnvProbe{},
 		Appearance:        opts.Appearance,
-		Host:              opts.Host,
+		Host:              host,
 		Tray:              !w.embedded,
 		Secrets:           credentials{},
 		PlatformMain:      opts.PlatformMain,

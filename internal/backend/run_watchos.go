@@ -9,5 +9,5 @@ import (
 )
 
 func run(root engine.App, app func(*core.Scope), o Options) {
-	watchos.Run(rootOf(root, app), watchos.Options{ID: id, Fonts: o.Fonts, Appearance: o.Appearance})
+	watchos.Run(rootOf(root, app), watchos.Options{ID: id, Fonts: o.Fonts, Appearance: o.Appearance, OnError: o.OnError})
 }

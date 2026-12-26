@@ -39,6 +39,8 @@ type Options struct {
 	Fonts []string
 	// Appearance is the appearance the app starts in.
 	Appearance driver.Appearance
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 }
 
 // surface is the app's page: the engine's platform.

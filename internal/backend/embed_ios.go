@@ -28,7 +28,7 @@ var (
 
 func run(root engine.App, app func(*core.Scope), o Options) {
 	driver.RuntimeReporter = apple.RuntimeInfo
-	ios.Embed(rootOf(root, app), ios.Options{ID: id, Components: o.Components, Fonts: o.Fonts, Appearance: o.Appearance})
+	ios.Embed(rootOf(root, app), ios.Options{ID: id, Components: o.Components, OnError: o.OnError, Fonts: o.Fonts, Appearance: o.Appearance})
 	close(embedded)
 	select {}
 }

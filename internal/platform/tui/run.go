@@ -28,6 +28,7 @@ type Options struct {
 	ID, Title  string
 	Appearance driver.Appearance
 	Components driver.NativeComponents
+	OnError    func(error)
 }
 
 type surface struct {
@@ -148,6 +149,7 @@ func Run(app engine.App, o Options) error {
 	return runScreenWithComponents(screen, app, o.Title, o.Components, engine.Options{
 		Environment: terminalEnvironment(),
 		Appearance:  o.Appearance,
+		Host:        engine.HostOptions{OnError: o.OnError},
 		DataDir:     data,
 		CacheDir:    cache,
 		LogsDir:     logs,

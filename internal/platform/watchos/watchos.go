@@ -41,6 +41,8 @@ type Options struct {
 	Fonts []string
 	// Appearance is the appearance the app starts in.
 	Appearance driver.Appearance
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 }
 
 // view is the Go side of one node of the host's tree.
@@ -236,7 +238,7 @@ var hostReady chan struct{}
 // a test host opens it with.
 func (s *surface) start(test *testOpen) {
 	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
-		Secrets: apple.Keychain{}}
+		Host: engine.HostOptions{OnError: s.opts.OnError}, Secrets: apple.Keychain{}}
 	opts.SetDirs(engine.AppDirs(s.opts.ID))
 	s.test = test
 	if test != nil {

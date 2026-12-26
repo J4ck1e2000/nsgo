@@ -104,6 +104,8 @@ type Options struct {
 	Updates updates.Config
 	// LaunchedAtLogin says the login item started this process.
 	LaunchedAtLogin bool
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 	// Host is what an embedding host gives the view (NewView).
 	Host engine.HostOptions
 	// test is what a test host opens the app with.
@@ -730,6 +732,10 @@ func newWindow(opts Options, embedded bool) *window {
 
 // startEngine starts app's engine at size.
 func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
+	host := opts.Host
+	if opts.OnError != nil {
+		host.OnError = opts.OnError
+	}
 	eopts := engine.Options{
 		ReadAsset:         imageload.ReadAsset,
 		ReadAssetProgress: imageload.ReadAssetProgress,
@@ -739,7 +745,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 		NetworkWatcher:    networkWatcher{},
 		EnvProbe:          linuxEnvProbe{appID: w.appID},
 		Appearance:        opts.Appearance,
-		Host:              opts.Host,
+		Host:              host,
 		// The app's own window takes its global shortcuts; a host's widget leaves them to the host.
 		HotKeys:      !w.embedded,
 		Tray:         !w.embedded,

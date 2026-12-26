@@ -300,6 +300,9 @@ func embedInit(self objc.ID, cmd objc.SEL, frame apple.CGRect) objc.ID {
 	s.embed = &embedState{handlers: map[string]objc.ID{}, factories: map[string]objc.ID{}}
 	s.host = engine.HostOptions{Channel: engine.NewHost(), Settings: &engine.HostSettings{}}
 	s.host.OnError = func(err error) {
+		if embedOpts.OnError != nil {
+			embedOpts.OnError(err)
+		}
 		apple.OnMain(func() {
 			if s.embed.onError != 0 {
 				apple.CallBlock(s.embed.onError, uintptr(apple.NSString(err.Error())))

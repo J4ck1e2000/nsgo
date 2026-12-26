@@ -426,6 +426,8 @@ type Options struct {
 	Perf bool
 	// Updates is how the app updates (updates.go).
 	Updates updates.Config
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 	// StrictSingleInstance claims an exclusive lock in NSGO_DATA_DIR before starting the app and refuses to start if another process holds it or the lock cannot be taken (nsgo.yaml's single_instance: strict).
 	StrictSingleInstance bool
 }
@@ -1067,8 +1069,18 @@ func (s *surface) startEngine(app engine.App, size driver.Size, g driver.Geometr
 	s.envMu.Lock()
 	initialEnv := s.env
 	s.envMu.Unlock()
+	host := s.hostOptions()
+	if opts.OnError != nil {
+		forwarded := host.OnError
+		host.OnError = func(err error) {
+			if forwarded != nil {
+				forwarded(err)
+			}
+			opts.OnError(err)
+		}
+	}
 	eopts := engine.Options{Updater: updateConfig.State(false), Size: size, Geometry: g, Environment: initialEnv, Appearance: opts.Appearance,
-		Host: s.hostOptions(), Secrets: keystore{s}, ReadAsset: s.readAsset, ReadAssetProgress: s.readAssetProgress}
+		Host: host, Secrets: keystore{s}, ReadAsset: s.readAsset, ReadAssetProgress: s.readAssetProgress}
 	eopts.SetDirs(engine.AppDirs(""))
 	if test != nil {
 		eopts.UseTest(test.options, &test.pin)

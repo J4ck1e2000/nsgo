@@ -26,6 +26,7 @@ func webOptions(o Options) web.Options {
 		Host:         os.Getenv("NSGO_HOST"),
 		OS:           o.Simulate,
 		Perf:         o.Monitor,
+		OnError:      o.OnError,
 	}
 }
 

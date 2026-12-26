@@ -40,6 +40,7 @@ func Run(app engine.App, opts Options) {
 	updater := s.initUpdates(opts)
 	s.engine = engine.Start(s, app, engine.Options{
 		Size: size, Environment: s.env, Appearance: opts.Appearance,
+		Host:              engine.HostOptions{OnError: opts.OnError},
 		Updater:           updater,
 		Storage:           engine.NewStorage(&storage{api: s.api, prefix: "nsgo:" + id + ":"}),
 		Secrets:           s.secretsStore(),

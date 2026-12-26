@@ -35,6 +35,8 @@ type Options struct {
 	Appearance driver.Appearance
 	// Perf shows the performance monitor over the app (--nsgo-fps).
 	Perf bool
+	// OnError hears the failures the app does not catch (nsgo.OnError).
+	OnError func(error)
 }
 
 // surface is the app's surface: the engine's platform.
@@ -71,6 +73,7 @@ func Run(app engine.App, opts Options) {
 	engineOpts := engine.Options{
 		ReadAsset: readAsset, ReadAssetProgress: readAssetProgress, NetworkWatcher: networkWatcher{},
 		Size: s.size0, Environment: s.env, Appearance: opts.Appearance, Perf: s.perf,
+		Host: engine.HostOptions{OnError: opts.OnError},
 	}
 	configureStorage(&engineOpts, opts.ID, js.Global())
 	s.engine = engine.Start(s, app, engineOpts)
