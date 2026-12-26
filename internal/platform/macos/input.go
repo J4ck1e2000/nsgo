@@ -484,7 +484,10 @@ func (v *view) setEditor(multiline, masked bool) {
 		// The placeholder is the text view's AXPlaceholderValue, so its drawn label is no element; the label's cell answers for it, so both stand down (accessibilityHidden leaves it in the tree VoiceOver walks).
 		label.Send(selSetAccessibilityElement, false)
 		label.Send(sel("cell")).Send(selSetAccessibilityElement, false)
-		label.Send(sel("cell")).Send(sel("setWraps:"), true)
+		cell := label.Send(sel("cell"))
+		cell.Send(sel("setWraps:"), true)
+		cell.Send(sel("setLineBreakMode:"), nsLineBreakByWordWrapping)
+		cell.Send(sel("setTruncatesLastVisibleLine:"), true)
 		addUnder(label)
 		placeholderInputs[label] = in
 		in.field, in.host, in.label = tv, scroll, label
@@ -512,7 +515,7 @@ func (v *view) setEditor(multiline, masked bool) {
 		cell.Send(sel("setWraps:"), false)
 		// Not single-line mode: it replaces pasted line breaks in a second
 		// edit, which shouldChange does at once.
-		cell.Send(sel("setLineBreakMode:"), 2) // clipping
+		cell.Send(sel("setLineBreakMode:"), nsLineBreakByClipping)
 		in.field, in.host = f, f
 	}
 	in.multiline, in.masked = multiline, masked && !multiline
@@ -1740,6 +1743,12 @@ func (in *input) followAccent(editor objc.ID) {
 // AppKit's text alignments, which Apple silicon numbers as iOS does.
 const nsAlignLeft = 0
 
+// AppKit's NSCell line break modes.
+const (
+	nsLineBreakByWordWrapping = 0
+	nsLineBreakByClipping     = 2
+)
+
 var nsAlignRight, nsAlignCenter = func() (int, int) {
 	if runtime.GOARCH == "arm64" {
 		return 2, 1
@@ -1816,6 +1825,12 @@ func (v *view) configure(c *driver.InputConfig) {
 		in.label.Send(selSetTextColor, nsColor(placeholderColor(c)))
 		in.label.Send(selSetAlignment, align)
 		in.label.Send(sel("cell")).Send(selSetWritingDirection, writing)
+		// The placeholder wraps over the lines the box shows and ends the last in an ellipsis, rather than showing the top of a line cut by the box.
+		lineH := float64(c.Style.LineHeight)
+		if lineH <= 0 {
+			lineH = objc.Send[float64](objc.ID(font), sel("ascender")) - objc.Send[float64](objc.ID(font), sel("descender")) + objc.Send[float64](objc.ID(font), sel("leading"))
+		}
+		in.label.Send(sel("setMaximumNumberOfLines:"), placeholderLines(float64(c.Content.Size.Height), lineH))
 		setPlaceholderLabel(in.label, c.Placeholder, objc.ID(font), placeholderColor(c), align, c.Style.LineHeight, lang, c.Style.LetterSpacing, c.Style.RTL)
 		in.setLineStyle(objc.ID(font), nsColor(c.Style.Color), c.Style.LineHeight, align, lang, c.Style.LetterSpacing, c.Style.RTL)
 	} else {

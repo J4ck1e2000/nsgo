@@ -193,6 +193,51 @@ var multilineGeometryWindow = sync.OnceValue(func() objc.Class {
 	})
 })
 
+// TestMultilineInputPlaceholderFitsTheBoxLines checks that a multiline input's placeholder wraps over only the lines that fit in its content box and ends the last in an ellipsis, rather than spilling a partial line past the box's whole lines (#6094).
+func TestMultilineInputPlaceholderFitsTheBoxLines(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		s := &surface{views: make([]*view, 2), animator: driver.NewAnimator(func(driver.Event) {})}
+		v := s.create(driver.KindInput, 1)
+		s.views[v.id] = v
+		defer s.delete(v, false)
+		const lineHeight = 25
+		style := driver.TextStyle{Font: driver.Font{Size: 16, Weight: 400}, Color: driver.RGB(0), LineHeight: lineHeight}
+		long := strings.Repeat("placeholder wraps over many lines ", 4)
+		for _, tc := range []struct {
+			name   string
+			height float64
+			lines  int
+		}{
+			{"two whole lines and part of a third", 60, 2},
+			{"less than one line", 20, 1},
+			{"taller box", 110, 4},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				v.native.Send(selSetFrame, apple.Rect(0, 0, 140, tc.height))
+				cfg := driver.InputConfig{Multiline: true, Style: style, Placeholder: long,
+					PlaceholderColor: driver.RGB(0),
+					Content:          driver.Bounds{Size: driver.Size{Width: 140, Height: driver.Points(tc.height)}}}
+				v.configure(&cfg)
+				v.native.Send(sel("layoutSubtreeIfNeeded"))
+				if got := objc.Send[int](v.input.label, sel("maximumNumberOfLines")); got != tc.lines {
+					t.Fatalf("maximumNumberOfLines = %d, want %d", got, tc.lines)
+				}
+				// The placeholder draws no ink past the last whole line, where a partial line would peek into the box's remainder.
+				if inkBelow(v.native, 140, tc.height, float64(tc.lines*lineHeight)) {
+					t.Errorf("placeholder ink below y=%d, want none", tc.lines*lineHeight)
+				}
+				if got := baselines(v.native, 140, tc.height); len(got) != tc.lines {
+					t.Errorf("placeholder baselines = %v, want %d lines", got, tc.lines)
+				}
+				if cell := v.input.label.Send(sel("cell")); !objc.Send[bool](cell, sel("truncatesLastVisibleLine")) {
+					t.Error("placeholder cell does not truncate its last visible line")
+				}
+			})
+		}
+	})
+}
+
 func TestMultilineInputEditingGeometryFitsTheFont(t *testing.T) {
 	onMain(func() {
 		loadAppKit()
@@ -324,6 +369,23 @@ func baselines(v objc.ID, w, h float64) []float64 {
 		}
 	}
 	return out
+}
+
+// inkBelow reports whether v draws any dark ink below y in a w by h box, where baselines finds the bottom of each band of ink.
+func inkBelow(v objc.ID, w, h, y float64) bool {
+	rep := v.Send(sel("bitmapImageRepForCachingDisplayInRect:"), apple.Rect(0, 0, w, h))
+	v.Send(sel("cacheDisplayInRect:toBitmapImageRep:"), apple.Rect(0, 0, w, h), rep)
+	pw, ph := objc.Send[int](rep, sel("pixelsWide")), objc.Send[int](rep, sel("pixelsHigh"))
+	bpr, spp := objc.Send[int](rep, sel("bytesPerRow")), objc.Send[int](rep, sel("samplesPerPixel"))
+	data := unsafe.Slice(objc.Send[*byte](rep, sel("bitmapData")), bpr*ph)
+	for row := int(y * float64(ph) / h); row < ph; row++ {
+		for x := range pw {
+			if p := data[row*bpr+x*spp:]; p[3] > 128 && p[0] < 100 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // TestReadonlyInputSelects checks that an input turning read-only while it is edited stops taking edits at once, its field editor included, and that its text still selects, single-line and multiline.

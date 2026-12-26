@@ -370,6 +370,7 @@ func (v *view) setEditor(multiline bool) {
 		}
 		label := objc.ID(apple.Class("UILabel")).Send(selNew)
 		label.Send(sel("setNumberOfLines:"), 0)
+		label.Send(sel("setLineBreakMode:"), nsLineBreakByTruncatingTail)
 		label.Send(selSetHidden, true)
 		// The placeholder is exposed on the text view itself (editorAccess), so its drawn label is not a separate VoiceOver stop.
 		label.Send(selSetIsAccessibilityElement, false)
@@ -985,6 +986,10 @@ func (v *view) configure(c *driver.InputConfig) {
 	in := v.input
 	if inputConfigContentOnly(in.configured, in.fs.Config, *c) {
 		in.fs.Config = *c
+		if in.multiline {
+			fontLineHeight := objc.Send[float64](in.label.Send(sel("font")), sel("lineHeight"))
+			in.label.Send(sel("setNumberOfLines:"), placeholderLineLimit(c, fontLineHeight))
+		}
 		v.inset = c.Content
 		v.native.Send(selSetNeedsLayout)
 		return
@@ -1018,6 +1023,8 @@ func (v *view) configure(c *driver.InputConfig) {
 		in.label.Send(selSetFont, objc.ID(font))
 		in.label.Send(selSetTextColor, uiColor(placeholder))
 		in.label.Send(selSetTextAlignment, align)
+		// The placeholder wraps over the lines the box shows and ends the last in an ellipsis, rather than showing the top of a line cut by the box.
+		in.label.Send(sel("setNumberOfLines:"), placeholderLineLimit(c, objc.Send[float64](objc.ID(font), sel("lineHeight"))))
 		setPlaceholderLabel(in.label, c.Placeholder, objc.ID(font), placeholder, c.Style.LineHeight, align, lang, c.Style.LetterSpacing, c.Style.RTL)
 		styleLines(f, objc.ID(font), uiColor(c.Style.Color), c.Style.LineHeight, align, lang, c.Style.LetterSpacing, c.Style.RTL)
 		f.Send(sel("setEditable:"), !c.Readonly && !c.Disabled)
