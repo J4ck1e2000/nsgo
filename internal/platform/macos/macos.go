@@ -411,6 +411,8 @@ type surface struct {
 	keysHeld map[uint16]heldKey
 	// mouseHeld are the mouse buttons whose down was reported, by button: the view the down went to (nil/0 for none).
 	mouseHeld map[driver.MouseButton]heldMouseButton
+	// dragReleasedLeft is set when a file drag took the left button's release and reported it, so a mouse-up the window also delivers for the same press is not reported twice.
+	dragReleasedLeft bool
 	// aux follows the presses of buttons other than the left one toward an aux click; auxControl marks a left press made with Control, AppKit's secondary click, which clicks as the right button.
 	aux        driver.AuxClicks
 	auxControl bool
@@ -2565,10 +2567,11 @@ func (s *surface) keyUp(code uint16, mods driver.Modifiers) {
 	s.engine.Dispatch(driver.Event{Kind: driver.EventKeyUp, ID: held.id, Text: held.name, KeyCode: driver.AppKitKeyCode(code), Modifiers: mods, Composing: s.composing()})
 }
 
-// heldMouseButton is a mouse button whose down was reported: the view it went to (0/nil for none).
+// heldMouseButton is a mouse button whose down was reported: the view it went to (0/nil for none), and its click count.
 type heldMouseButton struct {
-	id driver.NodeID
-	v  *view
+	id     driver.NodeID
+	v      *view
+	clicks uint32
 }
 
 // macMouseButton maps an NSEvent buttonNumber (0=Left, 1=Right, 2=Middle, 3=Back, 4=Forward) to a MouseButton.
@@ -2648,6 +2651,9 @@ func (s *surface) mouseButtonDownAt(btn driver.MouseButton, loc apple.CGPoint, m
 	if btn == driver.MouseButtonNone || s.engine == nil {
 		return false
 	}
+	if btn == driver.MouseButtonLeft {
+		s.dragReleasedLeft = false
+	}
 	v := s.mouseViewAt(loc)
 	if v == nil && (!s.heldMouse || !s.inSurfaceAt(loc)) {
 		return false
@@ -2660,7 +2666,7 @@ func (s *surface) mouseButtonDownAt(btn driver.MouseButton, loc apple.CGPoint, m
 		s.mouseHeld = map[driver.MouseButton]heldMouseButton{}
 	}
 	if v != nil {
-		s.mouseHeld[btn] = heldMouseButton{id: v.id, v: v}
+		s.mouseHeld[btn] = heldMouseButton{id: v.id, v: v, clicks: clicks}
 		p := v.windowPoint(loc)
 		v.report(driver.Event{
 			Kind:         driver.EventMouseDown,
@@ -2673,7 +2679,7 @@ func (s *surface) mouseButtonDownAt(btn driver.MouseButton, loc apple.CGPoint, m
 		})
 		return true
 	}
-	s.mouseHeld[btn] = heldMouseButton{}
+	s.mouseHeld[btn] = heldMouseButton{clicks: clicks}
 	s.engine.Dispatch(driver.Event{
 		Kind:         driver.EventMouseDown,
 		Page:         s.surfacePagePointAt(loc),
@@ -2724,6 +2730,11 @@ func (s *surface) mouseButtonUpAt(btn driver.MouseButton, loc apple.CGPoint, mod
 			Count:        clicks,
 			PointerState: s.device,
 		})
+		return
+	}
+	// A file drag took the left button's release and already reported it; a mouse-up the window also delivers for that press is not a second release.
+	if btn == driver.MouseButtonLeft && s.dragReleasedLeft {
+		s.dragReleasedLeft = false
 		return
 	}
 	if v := s.mouseViewAt(loc); v != nil {
@@ -2821,6 +2832,23 @@ func (s *surface) releaseAuxAt(btn driver.MouseButton, number uint32, loc apple.
 		ev.Page = hit.page(loc)
 		s.engine.Dispatch(ev)
 	}
+}
+
+// releaseMouseButtonAfterDrag reports the left mouse button coming up after a file drag took its release from the window, if its down was reported and not already released, and marks the release so a mouse-up the window also delivers for the same press is not reported twice.
+func (s *surface) releaseMouseButtonAfterDrag(loc apple.CGPoint, mods driver.Modifiers) {
+	if s.engine == nil {
+		return
+	}
+	h, ok := s.mouseHeld[driver.MouseButtonLeft]
+	if !ok {
+		return
+	}
+	clicks := h.clicks
+	if clicks == 0 {
+		clicks = 1
+	}
+	s.dragReleasedLeft = true
+	s.mouseButtonUpAt(driver.MouseButtonLeft, loc, mods, clicks)
 }
 
 // releaseMouseButtons reports every held mouse button coming up with zero modifiers and clicks as the window stops being key.
