@@ -1601,3 +1601,66 @@ func TestFocusPrefilledFieldWithoutPriorLayoutKeepsCaretAtEnd(t *testing.T) {
 		})
 	})
 }
+
+// Escape in a field goes back and is not reported through OnKeyPress.
+func TestInputCancelOperationReportsNoEscapeKey(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		multiline bool
+	}{{"single-line", false}, {"multiline", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			onMain(func() {
+				loadAppKit()
+				window := objc.ID(apple.Class("NSWindow")).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+					apple.Rect(0, 0, 400, 200), uint(0), uint(2), false)
+				window.Send(sel("setReleasedWhenClosed:"), false)
+				defer window.Send(selRelease)
+				root := window.Send(sel("contentView"))
+
+				s := &surface{window: window, native: root, views: make([]*view, 2), animator: driver.NewAnimator(func(driver.Event) {})}
+				v := s.create(driver.KindInput, 1)
+				s.views[v.id] = v
+				defer func() {
+					window.Send(selMakeFirstResponer, objc.ID(0))
+					s.delete(v, false)
+				}()
+
+				root.Send(selAddSubview, v.native)
+				v.native.Send(selSetFrame, apple.Rect(0, 0, 320, 120))
+				cfg := driver.InputConfig{
+					Multiline: tc.multiline,
+					Style:     driver.TextStyle{Font: driver.Font{Size: 14, Weight: 400}, Color: driver.RGB(0)},
+					Content:   driver.Bounds{Size: driver.Size{Width: 320, Height: 120}},
+				}
+				v.configure(&cfg)
+				v.native.Send(sel("layoutSubtreeIfNeeded"))
+
+				var events []driver.Event
+				v.input.fs.Events = driver.EventMask(^uint64(0))
+				v.input.fs.Dispatch = func(ev driver.Event) { events = append(events, ev) }
+				v.input.value("Hello", 0)
+				v.input.focus()
+				events = nil
+
+				if !v.input.command(v.input.editor(), selCancelOperation) {
+					t.Fatal("cancelOperation: was not handled")
+				}
+				var back, keyPress bool
+				for _, ev := range events {
+					switch ev.Kind {
+					case driver.EventBack:
+						back = true
+					case driver.EventKeyPress:
+						keyPress = true
+					}
+				}
+				if keyPress {
+					t.Fatalf("Escape was reported through OnKeyPress: %+v", events)
+				}
+				if !back {
+					t.Fatalf("Escape did not dispatch EventBack: %+v", events)
+				}
+			})
+		})
+	}
+}
