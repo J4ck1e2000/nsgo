@@ -162,10 +162,10 @@ func (s *surface) setFieldElement(v *view, tag string) {
 			if blur {
 				el.Call("blur")
 			}
-		case (key == "Backspace" || key == "Escape") && !composing && !in.fs.Config.Readonly:
+		case key == "Backspace" && !composing && !in.fs.Config.Readonly:
 			// Text comes with beforeinput (fieldTyped), but a Backspace that deletes nothing has only its key.
-			in.fs.Key(key)
-			in.deleted = key == "Backspace"
+			in.fs.Key("Backspace")
+			in.deleted = true
 		}
 	})
 	for _, name := range []string{"select", "keyup", "pointerup"} {

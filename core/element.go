@@ -644,8 +644,8 @@ type Input struct {
 	// OnSelectionChange receives the selection, or the caret, as the user
 	// moves it.
 	OnSelectionChange func(TextRange)
-	// OnKeyPress receives each key the user types: the text it enters,
-	// "Backspace" or "Enter".
+	// OnKeyPress receives each key the user types, on every platform: the
+	// text it enters, "Backspace" or "Enter", and never Escape.
 	OnKeyPress func(key string)
 	// OnCompositionChange follows an input method composing text: as the
 	// composition starts and changes, and as it ends, after the OnChange
