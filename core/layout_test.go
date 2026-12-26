@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"math"
 	goruntime "runtime"
+	"strings"
 	"testing"
 	"weak"
 
@@ -992,6 +995,137 @@ func TestNestedScrollAndListShrinkInsidePlainAndGrowingViews(t *testing.T) {
 		h.commit()
 		if got := h.find("held").frame.Size.Height; got != 100 {
 			t.Fatalf("in View: held height = %v, want 100", got)
+		}
+	})
+}
+
+// TestFlexItemIntrinsicMinimum checks that a flex item's minimum of MaxContent or MinContent holds it at the size its text has there, the two wrapping onto lines of their own and following the text as it changes.
+func TestFlexItemIntrinsicMinimum(t *testing.T) {
+	var content *Signal[string]
+	item := func(id string, s Style, text Text) Node {
+		text.MaxLines, text.Style.FlexShrink = 1, Shrink(1)
+		return View{TestID: id, Style: s, Children: []Node{text}}
+	}
+	h := newHost(t, Size{Width: 390, Height: 844}, func(cx *Scope) Node {
+		content = NewSignal(cx, "WW WW WW")
+		words := Text{Content: "WW WW WW WW"}
+		grow := Style{FlexGrow: 1, FlexBasis: Pt(0), MinWidth: MaxContent}
+		narrow := Style{FlexGrow: 1, FlexBasis: Pt(0), MinWidth: MinContent, Overflow: Hidden}
+		fixed := Style{Width: Pt(20), Height: Pt(20), MinWidth: MaxContent}
+		return View{Children: []Node{
+			View{Style: Style{Direction: Row, Wrap: Wrap, Width: Pt(100)}, Children: []Node{item("a", grow, words), item("b", grow, words)}},
+			View{Style: Style{Direction: Row, Width: Pt(20)}, Children: []Node{item("c", narrow, words), item("d", narrow, words)}},
+			View{Style: Style{Direction: Row}, Children: []Node{item("e", fixed, Text{ContentFunc: content.Get}), View{TestID: "f", Style: Style{Width: Pt(5)}}}},
+		}}
+	})
+	h.commit()
+	frame := func(id string) Bounds { return h.find(id).frame }
+	if a, b := frame("a"), frame("b"); a.Size.Width != 100 || b.Size.Width != 100 || b.Origin.X != 0 || b.Origin.Y != a.Size.Height {
+		t.Errorf("max-content items = %v and %v, want each 100 wide on a line of its own", a, b)
+	}
+	// "WW" is two characters of 0.6 of 14 points, rounded up to a pixel.
+	if c, d := frame("c"), frame("d"); c.Size.Width != 17 || d.Size.Width != 17 || d.Origin.X != 17 {
+		t.Errorf("min-content items = %v and %v, want each 17 wide", c, d)
+	}
+	if e, f := frame("e"), frame("f"); e.Size.Width != 68 || f.Origin.X != 68 {
+		t.Errorf("item of a fixed width = %v before %v, want it 68 wide", e, f)
+	}
+	content.Set("WW WW WW WW")
+	h.commit()
+	if e, f := frame("e"), frame("f"); e.Size.Width != 93 || f.Origin.X != 93 {
+		t.Errorf("item of a fixed width = %v before %v after its text grew, want it 93 wide", e, f)
+	}
+}
+
+func TestIgnoredIntrinsicMinimumWarnsOnce(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+
+	const warning = "MinWidth and MinHeight ignore MinContent"
+	minimum := Style{MinWidth: MaxContent}
+	newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node {
+		return View{Children: []Node{View{Style: minimum}}}
+	}).commit()
+	if strings.Contains(output.String(), warning) {
+		t.Errorf("a flex item's minimum warned:\n%s", output.String())
+	}
+	newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node {
+		return View{Style: Style{Display: DisplayGrid}, Children: []Node{View{Style: minimum}, View{Style: minimum}}}
+	}).commit()
+	if got := strings.Count(output.String(), warning); got != 1 {
+		t.Errorf("a grid's children warned %d times, want once:\n%s", got, output.String())
+	}
+}
+
+// TestIntrinsicMinimumSizesOnFlexItems is #6335: MinWidth and MinHeight
+// accept MinContent and MaxContent on flex items, measured on both axes.
+func TestIntrinsicMinimumSizesOnFlexItems(t *testing.T) {
+	t.Run("MaxContent wraps a row", func(t *testing.T) {
+		h := newHost(t, Size{Width: 100, Height: 200}, func(*Scope) Node {
+			item := func(id string) Node {
+				return View{TestID: id, Style: Style{FlexGrow: 1, FlexBasis: Pt(0), MinWidth: MaxContent},
+					Children: []Node{Text{Content: "WW WW WW WW", MaxLines: 1, Style: Style{FlexShrink: Shrink(1)}}}}
+			}
+			return View{Style: Style{Direction: Row, Width: Pt(100), Wrap: Wrap, AlignItems: AlignStart},
+				Children: []Node{item("first"), item("second")}}
+		})
+		h.commit()
+		first, second := h.find("first").frame, h.find("second").frame
+		if first.Size.Width < 93 || second.Size.Width < 93 {
+			t.Errorf("items = %v and %v, want at least 93 wide", first.Size.Width, second.Size.Width)
+		}
+		if second.Origin.Y <= first.Origin.Y {
+			t.Errorf("second item at y=%v, want below first at y=%v", second.Origin.Y, first.Origin.Y)
+		}
+	})
+	t.Run("MinContent with hidden overflow", func(t *testing.T) {
+		h := newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node {
+			return View{Style: Style{Direction: Row, Width: Pt(100), AlignItems: AlignStart}, Children: []Node{
+				View{TestID: "item", Style: Style{FlexBasis: Pt(0), MinWidth: MinContent, Overflow: Hidden},
+					Children: []Node{Text{Content: "aaaa bbbb"}}},
+			}}
+		})
+		h.commit()
+		if got := h.find("item").frame.Size.Width; got < 34 {
+			t.Errorf("item width = %v, want at least the longest word's 34", got)
+		}
+	})
+	t.Run("MaxContent height in a column", func(t *testing.T) {
+		h := newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node {
+			return View{Style: Style{Direction: Column, Width: Pt(100), Height: Pt(100)}, Children: []Node{
+				View{TestID: "item", Style: Style{FlexBasis: Pt(0), MinHeight: MaxContent, Overflow: Hidden, Width: Pt(100)},
+					Children: []Node{Text{Content: "WW WW WW WW", MaxLines: 1}}},
+			}}
+		})
+		h.commit()
+		if got := h.find("item").frame.Size.Height; got < 17 {
+			t.Errorf("item height = %v, want at least the text's 17", got)
+		}
+	})
+	t.Run("MaxContent width in a column", func(t *testing.T) {
+		h := newHost(t, Size{Width: 50, Height: 100}, func(*Scope) Node {
+			return View{Style: Style{Direction: Column, Width: Pt(50), Height: Pt(100)}, Children: []Node{
+				View{TestID: "item", Style: Style{MinWidth: MaxContent, Overflow: Hidden},
+					Children: []Node{Text{Content: "WW WW WW WW", MaxLines: 1}}},
+			}}
+		})
+		h.commit()
+		if got := h.find("item").frame.Size.Width; got < 93 {
+			t.Errorf("item width = %v, want at least 93", got)
+		}
+	})
+	t.Run("MaxContent height in a row", func(t *testing.T) {
+		h := newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node {
+			return View{Style: Style{Direction: Row, Width: Pt(100), Height: Pt(10)}, Children: []Node{
+				View{TestID: "item", Style: Style{MinHeight: MaxContent, Overflow: Hidden},
+					Children: []Node{Text{Content: "WW WW WW WW", MaxLines: 1}}},
+			}}
+		})
+		h.commit()
+		if got := h.find("item").frame.Size.Height; got < 17 {
+			t.Errorf("item height = %v, want at least 17", got)
 		}
 	})
 }

@@ -35,6 +35,70 @@ func wantSize(t *testing.T, what string, n *testNode, w, h float32) {
 	}
 }
 
+// TestFlexItemIntrinsicMinimumSizes is #6335: MinSize keywords on flex
+// items resolve by measuring the item on both axes.
+func TestFlexItemIntrinsicMinimumSizes(t *testing.T) {
+	text := func() *testNode {
+		return leafWith(Style{}, textContent("WW\u200bWW\u200bWW\u200bWW"))
+	}
+	t.Run("MaxContent wraps a row", func(t *testing.T) {
+		first, second := text(), text()
+		for _, item := range []*testNode{first, second} {
+			item.style.FlexGrow = 1
+			item.style.FlexBasis = Px(0)
+			item.style.FlexShrink = Some(1)
+			item.style.MinSize.Width = MaxContent
+		}
+		root := newNode(Style{Size: Size[Length]{Width: Px(100)}, FlexWrap: Wrap}, first, second)
+		computeLayout(root, maxContentSpaces)
+		if first.layout().Size.Width < 80 || second.layout().Size.Width < 80 {
+			t.Errorf("items = %v and %v, want at least 80 wide", first.layout().Size.Width, second.layout().Size.Width)
+		}
+		if second.layout().Location.Y <= first.layout().Location.Y {
+			t.Errorf("second item at y=%v, want below first at y=%v", second.layout().Location.Y, first.layout().Location.Y)
+		}
+	})
+	t.Run("MinContent with hidden overflow", func(t *testing.T) {
+		item := text()
+		item.style.FlexBasis = Px(0)
+		item.style.MinSize.Width = MinContent
+		item.style.Overflow = Point[Overflow]{OverflowHidden, OverflowHidden}
+		root := newNode(Style{Size: Size[Length]{Width: Px(100)}}, item)
+		computeLayout(root, maxContentSpaces)
+		if got := item.layout().Size.Width; got != 20 {
+			t.Errorf("item width = %v, want the longest word's 20", got)
+		}
+	})
+	t.Run("MaxContent height in a column", func(t *testing.T) {
+		item := leafWith(Style{FlexBasis: Px(0), MinSize: Size[Length]{Height: MaxContent},
+			Overflow: Point[Overflow]{OverflowHidden, OverflowHidden}}, fixedContent(20, 30))
+		root := newNode(Style{Size: pxSize(100, 100), FlexDirection: Column}, item)
+		computeLayout(root, maxContentSpaces)
+		if got := item.layout().Size.Height; got != 30 {
+			t.Errorf("item height = %v, want 30", got)
+		}
+	})
+	t.Run("MaxContent width in a column", func(t *testing.T) {
+		item := text()
+		item.style.MinSize.Width = MaxContent
+		item.style.Overflow = Point[Overflow]{OverflowHidden, OverflowHidden}
+		root := newNode(Style{Size: pxSize(50, 100), FlexDirection: Column}, item)
+		computeLayout(root, maxContentSpaces)
+		if got := item.layout().Size.Width; got != 80 {
+			t.Errorf("item width = %v, want 80", got)
+		}
+	})
+	t.Run("MaxContent height in a row", func(t *testing.T) {
+		item := leafWith(Style{MinSize: Size[Length]{Height: MaxContent},
+			Overflow: Point[Overflow]{OverflowHidden, OverflowHidden}}, fixedContent(20, 30))
+		root := newNode(Style{Size: pxSize(100, 10)}, item)
+		computeLayout(root, maxContentSpaces)
+		if got := item.layout().Size.Height; got != 30 {
+			t.Errorf("item height = %v, want 30", got)
+		}
+	})
+}
+
 func TestMeasure(t *testing.T) {
 	hundred := fixedContent(100, 100)
 
