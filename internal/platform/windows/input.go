@@ -508,7 +508,8 @@ func (in *textInput) textLayout() *comObject {
 }
 
 // placeholderLayout returns the placeholder laid out in the field's
-// width, trimmed with an ellipsis, or nil.
+// width, trimmed with an ellipsis, or nil. A multiline placeholder wraps
+// over only the lines that fit in the content box and ellipsizes the last.
 func (in *textInput) placeholderLayout() *comObject {
 	if in.hint == nil && in.config.Placeholder != "" {
 		var units []uint16
@@ -518,13 +519,34 @@ func (in *textInput) placeholderLayout() *comObject {
 			units = utf16.Encode([]rune(in.config.Placeholder))
 		}
 		in.hint = in.makeLayout(units, dwAlignment(in.config.Style.Align))
-		if in.hint != nil && !in.multiline() {
-			in.hint.callF(layoutSetMaxWidth, 1, f32(max(in.width, 1)))
-			var sign *comObject
-			dwriteFactory().call(dwCreateEllipsisTrimmingSign, in.hint.ptr(), uintptr(unsafe.Pointer(&sign)))
-			trim := trimming{granularity: dwTrimmingCharacter}
-			in.hint.call(formatSetTrimming, uintptr(unsafe.Pointer(&trim)), sign.ptr())
-			sign.release()
+		if in.hint != nil {
+			trim := func() {
+				var sign *comObject
+				dwriteFactory().call(dwCreateEllipsisTrimmingSign, in.hint.ptr(), uintptr(unsafe.Pointer(&sign)))
+				t := trimming{granularity: dwTrimmingCharacter}
+				in.hint.call(formatSetTrimming, uintptr(unsafe.Pointer(&t)), sign.ptr())
+				sign.release()
+			}
+			if !in.multiline() {
+				in.hint.callF(layoutSetMaxWidth, 1, f32(max(in.width, 1)))
+				trim()
+			} else {
+				// The placeholder wraps over the lines the box shows and ends the last in an ellipsis, rather than showing the top of a line cut by the box.
+				lineH := float32(in.config.Style.LineHeight)
+				if lineH <= 0 {
+					m := metricsOf(in.config.Style.Font)
+					lineH = (m.ascent + m.descent) * float32(in.config.Style.Font.Size)
+				}
+				lines := lineMetricsOf(in.hint)
+				heights := make([]float32, len(lines))
+				for i, l := range lines {
+					heights[i] = l.height
+				}
+				if limit, ok := placeholderTrimHeight(heights, placeholderLines(in.height, lineH)); ok {
+					trim()
+					in.hint.callF(layoutSetMaxHeight, 1, f32(limit))
+				}
+			}
 		}
 	}
 	return in.hint
