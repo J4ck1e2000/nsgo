@@ -188,7 +188,7 @@ const (
 	HotKeyPending = core.HotKeyPending
 	// HotKeyRegistered is a shortcut the platform fires.
 	HotKeyRegistered = core.HotKeyRegistered
-	// HotKeyTaken is a combination another registration holds: the app's own, or another app's on Windows and X11; on macOS another app's only when it registered exclusively; on Wayland one the compositor or the user did not bind.
+	// HotKeyTaken is a combination another registration or an enabled system shortcut holds: the app's own, or another app's on Windows and X11; on macOS another app's only when it registered exclusively, or an enabled system shortcut such as Spotlight's; on Wayland one the compositor or the user did not bind.
 	HotKeyTaken = core.HotKeyTaken
 	// HotKeyUnsupported is a key the platform cannot make a global shortcut, or a platform or session with none.
 	HotKeyUnsupported = core.HotKeyUnsupported

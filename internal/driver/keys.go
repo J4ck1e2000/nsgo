@@ -20,7 +20,7 @@ const (
 	HotKeyPending HotKeyState = iota
 	// HotKeyRegistered says the shortcut is active.
 	HotKeyRegistered
-	// HotKeyTaken says another registration owns the combination.
+	// HotKeyTaken says another registration or an enabled system shortcut owns the combination.
 	HotKeyTaken
 	// HotKeyUnsupported says the key or the current session cannot provide a global shortcut.
 	HotKeyUnsupported
