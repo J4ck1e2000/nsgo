@@ -5,7 +5,7 @@ group: Konsep inti
 order: 30
 ---
 
-Animasi berjalan pada jam frame milik platform, sehingga tidak membebani mesin setiap frame. Dengan pengaturan sistem kurangi gerakan, animasi langsung melompat ke akhir.
+Animasi berjalan pada jam frame milik platform, sehingga tidak membebani mesin setiap frame. Dengan pengaturan sistem kurangi gerakan, animasi terbatas langsung melompat ke akhir dan yang tak berujung tetap diam.
 
 ## Transisi
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring`, dan `Decay` menggerakkan nilai; `Sequence`, `Parallel`, `Stagger`, dan `Loop` menggabungkannya.
 - `cx.StartAnimation` mengembalikan run yang bisa Anda `Stop` atau `Reset`.
+- Dengan pengurangan gerakan, animasi terbatas langsung mendarat dan memanggil `done(true)`; run tak berujung tetap diam, dan `Decay` tanpa `Velocity` berhenti di tempatnya. Setel `Animation.KeepTime` jika sebuah run harus mempertahankan waktunya, seperti `ui.HoldToConfirm`.
 - `core.Interpolate` memetakan nilai ke rentang lain atau ke warna:
 
 ```go

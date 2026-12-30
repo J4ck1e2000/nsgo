@@ -52,7 +52,7 @@ type (
 	AlertRole = driver.AlertRole
 	// Animation is a description of how values move: Timing, Spring and Decay
 	// move one value, and Sequence, Parallel, Stagger, Delay and Loop compose
-	// them.
+	// them. Set KeepTime to keep its timing under reduced motion.
 	Animation = driver.Animation
 	// AnimationKind is what an Animation does.
 	AnimationKind = driver.AnimationKind

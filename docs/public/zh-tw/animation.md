@@ -5,7 +5,7 @@ group: 核心概念
 order: 30
 ---
 
-動畫執行在平台自己的幀時鐘上，引擎每幀不需要做任何工作。系統開啟減弱動態效果時，動畫直接跳到終點。
+動畫執行在平台自己的幀時鐘上，引擎每幀不需要做任何工作。系統開啟減弱動態效果時，有限動畫直接跳到終點，無限動畫不會移動。
 
 ## 過渡
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`、`Spring` 和 `Decay` 推動一個值；`Sequence`、`Parallel`、`Stagger` 和 `Loop` 組合它們。
 - `cx.StartAnimation` 返回一次執行，可以 `Stop` 或 `Reset`。
+- 開啟減弱動態效果時，有限動畫會立刻到達終點並呼叫 `done(true)`；無限的執行不會移動，沒有 `Velocity` 的 `Decay` 會停在原地。若執行需要保留時間，請設定 `Animation.KeepTime`，如同 `ui.HoldToConfirm`。
 - `core.Interpolate` 把一個值對映到另一個範圍或顏色：
 
 ```go

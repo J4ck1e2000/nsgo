@@ -5,7 +5,7 @@ group: Core concepts
 order: 30
 ---
 
-Animations run on the platform's own frame clock, so they cost the engine nothing per frame. Under the system's reduced motion setting, they jump to their end.
+Animations run on the platform's own frame clock, so they cost the engine nothing per frame. Under the system's reduced motion setting, finite animations jump to their end and endless ones stay still.
 
 ## Transitions
 
@@ -61,6 +61,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring` and `Decay` move a value; `Sequence`, `Parallel`, `Stagger` and `Loop` combine them.
 - `cx.StartAnimation` returns a run you can `Stop` or `Reset`.
+- Under reduced motion, finite animations land at once and call `done(true)`; an endless run stays still, and a `Decay` without `Velocity` stops where it is. Set `Animation.KeepTime` when a run must keep its time, as `ui.HoldToConfirm` does.
 - `core.Interpolate` maps a value to another range or a color:
 
 ```go

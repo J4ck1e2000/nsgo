@@ -170,6 +170,11 @@ type Animation struct {
 	// values, on the animation StartAnimation is given; 0 is every frame
 	// the display has.
 	FrameRate float64
+	// KeepTime keeps the animation's timing under reduced motion, for a
+	// wait the user must feel, such as a hold to confirm; on a composite
+	// it keeps its steps' timing too. The core reads it before sending the
+	// run to the platform, so it is not part of the wire form.
+	KeepTime bool
 }
 
 // AnimationKind is what an Animation does.

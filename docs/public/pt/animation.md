@@ -5,7 +5,7 @@ group: Conceitos principais
 order: 30
 ---
 
-As animações rodam no relógio de quadros da própria plataforma, então não custam nada ao motor a cada quadro. Com a configuração de movimento reduzido do sistema, elas saltam para o fim.
+As animações rodam no relógio de quadros da própria plataforma, então não custam nada ao motor a cada quadro. Com a configuração de movimento reduzido do sistema, animações finitas saltam para o fim e as infinitas ficam paradas.
 
 ## Transições
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring` e `Decay` movem um valor; `Sequence`, `Parallel`, `Stagger` e `Loop` os combinam.
 - `cx.StartAnimation` retorna uma execução que você pode `Stop` ou `Reset`.
+- Com movimento reduzido, animações finitas chegam ao fim na hora e chamam `done(true)`; uma execução sem fim fica parada, e um `Decay` sem `Velocity` para onde está. Defina `Animation.KeepTime` quando uma execução precisar manter seu tempo, como `ui.HoldToConfirm`.
 - `core.Interpolate` mapeia um valor para outra faixa ou uma cor:
 
 ```go

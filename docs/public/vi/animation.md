@@ -5,7 +5,7 @@ group: Khái niệm cốt lõi
 order: 30
 ---
 
-Hoạt ảnh chạy trên đồng hồ khung hình của chính nền tảng, nên không tốn gì cho engine mỗi khung hình. Khi bật cài đặt giảm chuyển động của hệ thống, chúng nhảy thẳng đến cuối.
+Hoạt ảnh chạy trên đồng hồ khung hình của chính nền tảng, nên không tốn gì cho engine mỗi khung hình. Khi bật cài đặt giảm chuyển động của hệ thống, hoạt ảnh hữu hạn nhảy thẳng đến cuối, còn hoạt ảnh vô hạn đứng yên.
 
 ## Chuyển tiếp
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring` và `Decay` di chuyển một giá trị; `Sequence`, `Parallel`, `Stagger` và `Loop` kết hợp chúng.
 - `cx.StartAnimation` trả về một lần chạy mà bạn có thể `Stop` hoặc `Reset`.
+- Khi giảm chuyển động, hoạt ảnh hữu hạn đến cuối ngay và gọi `done(true)`; lần chạy vô hạn đứng yên, và `Decay` không có `Velocity` dừng tại chỗ. Đặt `Animation.KeepTime` khi một lần chạy phải giữ thời gian, như `ui.HoldToConfirm`.
 - `core.Interpolate` ánh xạ giá trị sang khoảng khác hoặc sang màu:
 
 ```go

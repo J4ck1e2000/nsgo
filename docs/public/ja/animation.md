@@ -5,7 +5,7 @@ group: コアコンセプト
 order: 30
 ---
 
-アニメーションはプラットフォームのフレームクロックで動くので、エンジンにはフレームごとの負荷がかかりません。システムで視差効果を減らす設定がオンなら、アニメーションは最後の状態に飛びます。
+アニメーションはプラットフォームのフレームクロックで動くので、エンジンにはフレームごとの負荷がかかりません。システムで視差効果を減らす設定がオンなら、有限のアニメーションは最後の状態に飛び、無限のアニメーションは動きません。
 
 ## トランジション
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`、`Spring`、`Decay` が値を動かし、`Sequence`、`Parallel`、`Stagger`、`Loop` で組み合わせます。
 - `cx.StartAnimation` は `Stop` や `Reset` できる実行を返します。
+- 視差効果を減らす設定では、有限のアニメーションは即座に終端に到達して `done(true)` を呼びます。無限の実行は動かず、`Velocity` のない `Decay` はその場で止まります。時間を保つ必要がある実行には `Animation.KeepTime` を設定します（`ui.HoldToConfirm` と同様）。
 - `core.Interpolate` は値を別の範囲や色に変換します。
 
 ```go

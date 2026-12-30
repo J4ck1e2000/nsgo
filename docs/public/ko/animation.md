@@ -5,7 +5,7 @@ group: 핵심 개념
 order: 30
 ---
 
-애니메이션은 플랫폼의 프레임 클록에서 돌아가므로 엔진에는 프레임마다 부담이 없습니다. 시스템의 동작 줄이기 설정이 켜져 있으면 애니메이션은 끝 상태로 바로 갑니다.
+애니메이션은 플랫폼의 프레임 클록에서 돌아가므로 엔진에는 프레임마다 부담이 없습니다. 시스템의 동작 줄이기 설정이 켜져 있으면 유한 애니메이션은 끝 상태로 바로 가고, 끝없는 애니메이션은 움직이지 않습니다.
 
 ## 트랜지션
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring`, `Decay`가 값을 움직이고, `Sequence`, `Parallel`, `Stagger`, `Loop`로 조합합니다.
 - `cx.StartAnimation`은 `Stop`이나 `Reset`할 수 있는 실행을 반환합니다.
+- 동작 줄이기가 켜져 있으면 유한 애니메이션은 즉시 끝에 도달해 `done(true)`를 호출합니다. 끝없는 실행은 움직이지 않고, `Velocity`가 없는 `Decay`는 제자리에 멈춥니다. 시간을 유지해야 하는 실행에는 `Animation.KeepTime`을 설정하세요(`ui.HoldToConfirm`처럼).
 - `core.Interpolate`는 값을 다른 범위나 색으로 바꿉니다.
 
 ```go

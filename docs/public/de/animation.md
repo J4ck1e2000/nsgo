@@ -5,7 +5,7 @@ group: Kernkonzepte
 order: 30
 ---
 
-Animationen laufen auf dem eigenen Frame-Takt der Plattform und kosten die Engine daher pro Frame nichts. Mit der Systemeinstellung für reduzierte Bewegung springen sie an ihr Ende.
+Animationen laufen auf dem eigenen Frame-Takt der Plattform und kosten die Engine daher pro Frame nichts. Mit der Systemeinstellung für reduzierte Bewegung springen endliche Animationen an ihr Ende, endlose bleiben stehen.
 
 ## Übergänge
 
@@ -59,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring` und `Decay` bewegen einen Wert; `Sequence`, `Parallel`, `Stagger` und `Loop` kombinieren sie.
 - `cx.StartAnimation` gibt einen Lauf zurück, den du mit `Stop` oder `Reset` steuern kannst.
+- Bei reduzierter Bewegung landen endliche Animationen sofort und rufen `done(true)` auf; ein endloser Lauf bleibt stehen, und ein `Decay` ohne `Velocity` hält dort an, wo es ist. Setze `Animation.KeepTime`, wenn ein Lauf seine Zeit behalten muss, wie bei `ui.HoldToConfirm`.
 - `core.Interpolate` bildet einen Wert auf einen anderen Bereich oder eine Farbe ab:
 
 ```go
