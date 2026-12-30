@@ -83,6 +83,14 @@ type Tree struct {
 	checkCache      *checkScratch
 	layoutRuns      int
 	laidOut         []*node
+	// layoutRetries counts the follow-up commits requested since the layout
+	// settled, layoutWarned says the retry limit was warned for this episode,
+	// layoutRetryStop cancels the pending frame callback, and layoutCulprit
+	// names the view whose OnLayout last changed the tree in a limited commit.
+	layoutRetries   int
+	layoutWarned    bool
+	layoutRetryStop func()
+	layoutCulprit   string
 	transits        []*node // nodes whose frames in this commit their layout transition moves
 	ending          []*node // nodes with OnTransitionEnd restyled since the last commit
 	reports         []report

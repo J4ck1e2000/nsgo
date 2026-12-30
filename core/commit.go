@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/devtools"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/layout"
+	"github.com/nsgo-dev/nsgo/internal/logging"
 )
 
 func sameWebConfig(a, b driver.WebConfig) bool {
@@ -28,6 +29,56 @@ func sameWebConfig(a, b driver.WebConfig) bool {
 
 // maxRounds bounds the commits OnLayout handlers may cause in one batch.
 const maxRounds = 8
+
+// maxLayoutRetries bounds the follow-up commits requested on later display
+// frames when a layout still changes after maxRounds.
+const maxLayoutRetries = 4
+
+// layoutCulpritLabel names n for a layout warning: its TestID when it has
+// one, and its view ID.
+func layoutCulpritLabel(n *node) string {
+	if n == nil {
+		return "a view"
+	}
+	if id := n.props.TestID; id != "" {
+		return fmt.Sprintf("view %d (%q)", n.id, id)
+	}
+	return fmt.Sprintf("view %d", n.id)
+}
+
+// handleLayoutLimit schedules another commit on the next display frame for a
+// layout that hit maxRounds, warns once when that layout never settles, and
+// stops asking after maxLayoutRetries.
+func (t *Tree) handleLayoutLimit() {
+	if t.checking || t.layoutWarned || t.layoutRetryStop != nil {
+		return
+	}
+	if t.layoutRetries >= maxLayoutRetries {
+		t.layoutWarned = true
+		culprit := t.layoutCulprit
+		if culprit == "" {
+			culprit = "a view"
+		}
+		logging.Warnf("core: OnLayout of %s still changes the tree after %d rounds and %d follow-up commits; stopping automatic commits", culprit, maxRounds, maxLayoutRetries)
+		return
+	}
+	t.layoutRetries++
+	t.layoutRetryStop = t.root.RequestAnimationFrame(func(time.Time) {
+		t.layoutRetryStop = nil
+	})
+}
+
+// clearLayoutRetry forgets a limited layout once it settles and cancels any
+// follow-up commit still waiting for its frame.
+func (t *Tree) clearLayoutRetry() {
+	if t.layoutRetryStop != nil {
+		t.layoutRetryStop()
+		t.layoutRetryStop = nil
+	}
+	t.layoutRetries = 0
+	t.layoutWarned = false
+	t.layoutCulprit = ""
+}
 
 // Commit resolves styles, prepares text, lays the tree out and returns
 // what changed since the last commit, or nil when nothing did. Changes
@@ -46,6 +97,7 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 	if !t.changed {
 		t.activated = nil
 		t.instantBack = false
+		t.clearLayoutRetry()
 		return nil
 	}
 	prevCommitting := t.rt.committing
@@ -141,6 +193,11 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 				t.changed = true
 			}
 		}
+	}
+	if t.changed {
+		t.handleLayoutLimit()
+	} else {
+		t.clearLayoutRetry()
 	}
 	t.resolveLayoutMotion()
 	t.endTransits()
@@ -932,7 +989,16 @@ func (t *Tree) commitRound(last bool) {
 	for _, n := range t.laidOut {
 		if !n.deleted && !t.inDiscardedScreen(n) && n.h.layout != nil {
 			frame := n.frame
+			// Toggle changed across the handler so a handler that dirties the
+			// tree is identified even when the round already left it changed.
+			prevChanged := t.changed
+			t.changed = false
 			t.within(n.owner, func() { n.h.layout(frame) })
+			dirtied := t.changed
+			t.changed = prevChanged || dirtied
+			if dirtied && !t.checking {
+				t.layoutCulprit = layoutCulpritLabel(n)
+			}
 		}
 	}
 	if devtools.Available && t.syncDevDrawnFn != nil {
