@@ -176,7 +176,7 @@ func (d Dialog) render(cx *core.Scope, compact bool) core.Node {
 		if !d.Bare {
 			children = sheetContent(body, grabber, d.ContentStyle, d.ContentStyleFunc)
 		}
-		sheet := base.Sheet{Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, OnCancel: d.OnCancel, OnConfirm: d.OnConfirm, NoCloseOnEscape: d.NoCloseOnEscape,
+		sheet := base.Sheet{Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, OnCancel: d.OnCancel, OnConfirm: d.OnConfirm, NoAutoFocus: d.NoAutoFocus, NoCloseOnEscape: d.NoCloseOnEscape,
 			Role:                   d.Role,
 			NoCloseOnBackdropPress: d.NoCloseOnBackdropPress, CloseOnSwipe: !d.NoCloseOnBackdropPress, StartingStyle: d.StartingStyle, EndingStyle: d.EndingStyle,
 			Detents: d.Detents, Detent: d.Detent, DefaultDetent: d.DefaultDetent, OnDetentChange: d.OnDetentChange,

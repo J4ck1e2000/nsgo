@@ -337,6 +337,10 @@ type Layer struct {
 	Grabber *Grabber
 	// PanelRef, when set, attaches to the sheet's panel view.
 	PanelRef *core.Ref
+	// OnFocusIn and OnFocusOut hear the keyboard focus enter and leave the panel, as View's.
+	OnFocusIn, OnFocusOut func()
+	// LaidOut runs after the panel lays out.
+	LaidOut func()
 	// Layer styles the overlay holding the backdrop and the panel.
 	Layer parts.Part
 	// Bounds, when set, confines the layer overlay (both backdrop and panel)
@@ -469,14 +473,15 @@ func (l Layer) Node() core.Node {
 			}
 		}
 		panel := core.View{
-			Ref:   panelRef,
-			Class: l.Panel.Class, ClassFunc: panelClassFn,
+			Ref:        panelRef,
+			FocusScope: true,
+			Class:      l.Panel.Class, ClassFunc: panelClassFn,
 			Style: panelPlace(l.Side).Merge(l.Panel.Style).Merge(core.Style{Animated: &core.AnimatedStyle{
 				TranslateX: m.x, TranslateY: translateY}}),
 			StyleFunc: panelFn, Role: l.Role, Label: l.Label, LabelFunc: l.LabelFunc, AccessibilityDescription: l.AccessibilityDescription,
 			AccessibilityDescriptionFunc: l.AccessibilityDescriptionFunc, Busy: l.Busy, TestID: l.TestID, TestIDFunc: l.TestIDFunc, Children: content,
 			// Its blank space takes presses, which would reach the backdrop.
-			OnPress: func(core.PressEvent) {}, NoFocus: true,
+			OnPress: func(core.PressEvent) {}, NoFocus: true, OnFocusIn: l.OnFocusIn, OnFocusOut: l.OnFocusOut,
 			OnLayout: func(b core.Bounds) {
 				height = max(b.Size.Height, 1)
 				extent.Set(float64(height))
@@ -487,6 +492,9 @@ func (l Layer) Node() core.Node {
 					m.rest = core.Untracked(cx, d.target)
 				}
 				m.laidOut(b.Size)
+				if l.LaidOut != nil {
+					l.LaidOut()
+				}
 			},
 		}
 		if l.Role == core.RoleNone {

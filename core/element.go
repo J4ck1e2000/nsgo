@@ -1093,6 +1093,17 @@ func (t *Tree) effectiveFocus() *node {
 	return cur
 }
 
+// FocusAsked reports whether the app's latest focus request (Ref.Focus,
+// an input's or Button's AutoFocus) is on the element or a view inside it
+// and can take the focus; it is not tracked.
+func (r *Ref) FocusAsked() bool {
+	if !r.placed() {
+		return false
+	}
+	n := r.t.focusAsked
+	return n != nil && !n.deleted && r.n.holds(n) && takesAskedFocus(n)
+}
+
 // HoldsFocus reports whether the keyboard focus is on the element or
 // inside it, as the platform last reported it or as pending focus commands
 // in this turn have moved it; it is not tracked.

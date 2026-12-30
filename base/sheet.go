@@ -42,6 +42,8 @@ type Sheet struct {
 	OnCancel     func()
 	// OnConfirm is the default action, as Dialog's: Return runs it while the sheet is open, then asks to close with ReasonSelect.
 	OnConfirm func()
+	// NoAutoFocus opens it with no control focused. Without it, on desktops, its first enabled control takes the keyboard focus, unless the app focuses another as it opens or OnConfirm is set, whose Return a focused control would keep.
+	NoAutoFocus bool
 
 	// Side is the edge the panel sits on; the bottom by default.
 	Side                   core.Placement
@@ -118,6 +120,11 @@ func (s Sheet) Render(cx *core.Scope) core.Node {
 	}
 	m := sheet.NewMotion(cx, st.open, side)
 	st.lifecycle(cx, m.There)
+	panelRef := new(core.Ref)
+	panelFocused := core.NewSignal(cx, false)
+	st.focusBackWhenHeld(cx, st.open, nil, nil, panelRef, func() bool {
+		return panelFocused.GetUntracked() && (panelRef.HoldsFocus() || core.FocusedRef(cx) == nil)
+	})
 	// Once it closes, it is in the tree only for its motion out: the
 	// user's attempts to close it again are nothing.
 	cancel := func(r Reason, keep bool) {
@@ -125,7 +132,55 @@ func (s Sheet) Render(cx *core.Scope) core.Node {
 			st.cancel(r, keep)
 		}
 	}
-	l := sheet.Layer{Motion: m, Side: side, Starting: parts.Of(s.StartingClass, s.StartingStyle, nil), Ending: parts.Of(s.EndingClass, s.EndingStyle, nil), Backdrop: parts.Of(s.BackdropClass, s.BackdropStyle, s.BackdropStyleFunc),
+	var focusPending bool
+	scheduleFocus := func() {
+		if !focusPending {
+			return
+		}
+		focusPending = false
+		cx.Post(func() {
+			if !core.Untracked(cx, st.open) || panelRef.HoldsFocus() || panelRef.FocusAsked() {
+				return
+			}
+			if core.MoveFocusWithin(cx, panelRef, core.FocusDirNext, false) {
+				panelFocused.Set(true)
+			}
+		})
+	}
+	content := make([]core.Node, 0, len(s.Children)+1)
+	content = append(content, core.Func(func(gcx *core.Scope) core.Node {
+		// While focus is elsewhere, Tab enters the open sheet instead of
+		// moving through the page under its backdrop.
+		return core.Show{When: func() bool {
+			return gcx.Env().Idiom() == core.IdiomDesktop && st.open() && !panelFocused.Get()
+		}, Then: func(kcx *core.Scope) core.Node {
+			move := func(dir core.FocusDirection) {
+				if core.MoveFocusWithin(kcx, panelRef, dir, true) {
+					panelFocused.Set(true)
+				}
+			}
+			kcx.OnKeyWith("tab", core.KeyOptions{When: core.KeyAlways}, func() { move(core.FocusDirNext) })
+			kcx.OnKeyWith("shift+tab", core.KeyOptions{When: core.KeyAlways}, func() { move(core.FocusDirPrev) })
+			return nil
+		}}
+	}))
+	content = append(content, s.Children...)
+	l := sheet.Layer{Motion: m, Side: side, PanelRef: panelRef,
+		OnFocusIn: func() {
+			if !panelFocused.GetUntracked() {
+				panelFocused.Set(true)
+			}
+		},
+		// A press on the backdrop blurs the focused control, leaving none
+		// until the sheet restores what had it; another control outside
+		// took the focus for the app.
+		OnFocusOut: func() {
+			if core.FocusedRef(cx) != nil && panelFocused.GetUntracked() {
+				panelFocused.Set(false)
+			}
+		},
+		LaidOut:  scheduleFocus,
+		Starting: parts.Of(s.StartingClass, s.StartingStyle, nil), Ending: parts.Of(s.EndingClass, s.EndingStyle, nil), Backdrop: parts.Of(s.BackdropClass, s.BackdropStyle, s.BackdropStyleFunc),
 		BackdropPress: func() { cancel(ReasonBackdropPress, s.NoCloseOnBackdropPress) },
 		Panel:         parts.Of(s.PopupClass, s.PopupStyle, s.PopupStyleFunc),
 		Swipe:         s.CloseOnSwipe && side == core.PlaceBottom,
@@ -133,7 +188,7 @@ func (s Sheet) Render(cx *core.Scope) core.Node {
 		Cancel:        func() { cancel(ReasonCancel, s.NoCloseOnEscape) },
 		Confirm:       st.confirm(s.OnConfirm),
 		Role:          role, Label: s.Label, LabelFunc: s.LabelFunc, AccessibilityDescription: s.AccessibilityDescription,
-		AccessibilityDescriptionFunc: s.AccessibilityDescriptionFunc, Busy: s.Busy, TestID: s.TestID, TestIDFunc: s.TestIDFunc, Content: s.Children,
+		AccessibilityDescriptionFunc: s.AccessibilityDescriptionFunc, Busy: s.Busy, TestID: s.TestID, TestIDFunc: s.TestIDFunc, Content: content,
 		Layer: parts.Of(s.Class, s.Style, s.StyleFunc)}
 	if s.Grabber {
 		l.Grabber = &sheet.Grabber{Part: parts.Of(s.GrabberClass, s.GrabberStyle, s.GrabberStyleFunc), Content: s.GrabberContent,
@@ -142,6 +197,30 @@ func (s Sheet) Render(cx *core.Scope) core.Node {
 	if len(s.Detents) > 0 {
 		s.detents(cx, &l)
 	}
+	var wasOpen bool
+	cx.Effect(func() {
+		isOpen := st.open()
+		if isOpen && !wasOpen {
+			if panelFocused.GetUntracked() {
+				panelFocused.Set(false)
+			}
+			if !s.NoAutoFocus && s.OnConfirm == nil && cx.Env().Idiom() == core.IdiomDesktop {
+				// As an opening dialog, a desktop sheet takes the focus to
+				// its first enabled control once it has mounted and laid
+				// out, after what the app asks for while rendering it
+				// (Button.AutoFocus, Ref.Focus). A panel opened again on
+				// its way out is laid out already.
+				focusPending = true
+				if b, ok := panelRef.Frame(); ok && (b.Size.Width > 0 || b.Size.Height > 0) {
+					scheduleFocus()
+				}
+			}
+		}
+		if !isOpen {
+			focusPending = false
+		}
+		wasOpen = isOpen
+	})
 	return l.Node()
 }
 
