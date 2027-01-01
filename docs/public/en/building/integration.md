@@ -54,7 +54,7 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 
 ```yaml
 url_schemes: [myapp]
-# app_links: [links.example.com]  # HTTPS hosts for the full app
+# app_links: [links.example.com]  # HTTPS hosts, optionally with paths
 ```
 
 ```go
@@ -64,7 +64,7 @@ desktop.OnOpenLinks(cx, func(links []string) { show(links[0]) })
 - On phones, use `mobile.OnOpenLinks`.
 - Anyone can write such a link: check it and ask before it changes anything.
 - Try one with `xcrun simctl openurl booted myapp://settings` or `adb shell am start -a android.intent.action.VIEW -d myapp://settings`, or in a test with `app.OpenLinks`, and with `nsgotest.LaunchedWith` for an app a link starts.
-- `app_links` lists HTTPS hosts for iOS universal links. Each host must serve an `apple-app-site-association` file naming the app ([Apple's guide](https://developer.apple.com/documentation/xcode/supporting-associated-domains)).
+- `app_links` lists HTTPS hosts for iOS universal links, optionally with a path such as `example.com/orders/*` where `*` matches any text; write no scheme, port, query or fragment. iOS and its signing claim each host alone, once, and each host must serve an `apple-app-site-association` file naming the app ([Apple's guide](https://developer.apple.com/documentation/xcode/supporting-associated-domains)).
 - `mobile.OpenedURL(cx)` reads the link that opened the app.
 
 ## Android App Links
@@ -72,10 +72,10 @@ desktop.OnOpenLinks(cx, func(links []string) { show(links[0]) })
 The same `app_links` opens HTTPS links in the Android app:
 
 ```yaml
-app_links: [example.com, shop.example.com]
+app_links: [example.com/orders/*, example.com/invite, shop.example.com]
 ```
 
-Each host serves `/.well-known/assetlinks.json` with the app's ID and certificate fingerprint ([Android's guide](https://developer.android.com/training/app-links/verify-applinks)).
+Android registers one verified filter per entry: a path with `*` becomes a `pathPattern` and another path is exact, while a host alone takes all of it. List a host either with paths or alone, never both. Each host serves `/.well-known/assetlinks.json` with the app's ID and certificate fingerprint ([Android's guide](https://developer.android.com/training/app-links/verify-applinks)).
 
 ## Incoming shares on Android
 

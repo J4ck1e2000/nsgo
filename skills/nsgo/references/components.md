@@ -151,7 +151,7 @@ In Apple widgets and iOS Live Activities, use `Symbol.Effect` and `Text.Transiti
 
 `Text.AdjustsFontSizeToFit` shrinks formulas and other font-relative attachments with the text, respecting `MinimumFontScale`; explicit point sizes and padding stay as authored ([text](https://nsgo.dev/docs/text.md)).
 
-Use `mobile.OpenedURL(cx)` for an Android invocation or a whole-page web address available before rendering; it follows later links and browser address changes. Declare Android HTTPS hosts with `app_links` and serve their Digital Asset Links association files; embedded hosts own their filters. Keep authentication callbacks consumed before ordinary incoming-link handling. [App Links](https://nsgo.dev/docs/building/integration.md#android-app-links).
+Use `mobile.OpenedURL(cx)` for an Android invocation or a whole-page web address available before rendering; it follows later links and browser address changes. Declare Android HTTPS hosts, optionally with paths, with `app_links` and serve their Digital Asset Links association files; embedded hosts own their filters. Keep authentication callbacks consumed before ordinary incoming-link handling. [App Links](https://nsgo.dev/docs/building/integration.md#android-app-links).
 
 `base/terminal.View` defaults `AllowClipboardRead` and `AllowClipboardWrite` to false. Apps own consent UI; program requests also need the view’s `AccessClipboard`. Explicit user paste can independently offer a copied text/PNG snapshot to Kitty programs, with a one-use token limited to that snapshot. [Components](https://nsgo.dev/docs/ui.md)
 

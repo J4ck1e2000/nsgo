@@ -784,6 +784,62 @@ func TestLoadValidationErrors(t *testing.T) {
 	}
 }
 
+func TestSplitAppLink(t *testing.T) {
+	for _, tc := range []struct{ entry, host, path string }{
+		{"example.com", "example.com", ""},
+		{"EXAMPLE.com/Orders/*", "example.com", "Orders/*"},
+		{"example.com/invite", "example.com", "invite"},
+	} {
+		host, path := project.SplitAppLink(tc.entry)
+		if host != tc.host || path != tc.path {
+			t.Errorf("SplitAppLink(%q) = %q, %q; want %q, %q", tc.entry, host, path, tc.host, tc.path)
+		}
+	}
+}
+
+func TestAppLinksValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		links     string
+		want      []string
+		wantError string
+		wantWrite bool
+	}{
+		{name: "hosts and paths", links: `['EXAMPLE.com/Orders/*', 'example.com/invite', 'Shop.Example.com']`, want: []string{"example.com/Orders/*", "example.com/invite", "shop.example.com"}},
+		{name: "query", links: `['example.com/orders?x=1']`, wantError: "has a query", wantWrite: true},
+		{name: "fragment", links: `['example.com/orders#top']`, wantError: "has a fragment", wantWrite: true},
+		{name: "scheme", links: `['https://example.com/orders']`, wantError: "without a scheme", wantWrite: true},
+		{name: "port", links: `['example.com:443/orders']`, wantError: "has a port", wantWrite: true},
+		{name: "wildcard host", links: `['*.example.com/orders']`, wantError: "explicit DNS host"},
+		{name: "IP", links: `['127.0.0.1/orders']`, wantError: "explicit DNS host"},
+		{name: "localhost", links: `['localhost/orders']`, wantError: "explicit DNS host"},
+		{name: "empty path", links: `['example.com/']`, wantError: "empty path"},
+		{name: "long label", links: `['` + strings.Repeat("x", 64) + `.example.com']`, wantError: "longer than 63"},
+		{name: "duplicate host and path", links: `['example.com/orders/*', 'EXAMPLE.COM/orders/*']`, wantError: "listed twice"},
+		{name: "duplicate host", links: `['example.com', 'EXAMPLE.COM']`, wantError: "listed twice"},
+		{name: "host then path", links: `['example.com', 'example.com/orders/*']`, wantError: "both whole and with paths"},
+		{name: "path then host", links: `['example.com/orders/*', 'example.com']`, wantError: "both whole and with paths"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeYAML(t, dir, "name: App\napp_links: "+tc.links+"\n")
+			cfg, err := project.Load(dir)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || (tc.wantWrite && !strings.Contains(err.Error(), "write ")) {
+					t.Fatalf("Load error = %v, want %q telling what to write", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.AppLinks, tc.want) {
+				t.Fatalf("app_links = %q, want %q", cfg.AppLinks, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsUnknownDevTarget(t *testing.T) {
 	dir := t.TempDir()
 	writeYAML(t, dir, "name: App\ndev:\n  target: amiga\n")

@@ -3,9 +3,26 @@ package main
 import (
 	"fmt"
 	"slices"
+
+	projectcfg "github.com/nsgo-dev/nsgo/project"
 )
 
 const associatedDomainsEntitlement = "com.apple.developer.associated-domains"
+
+// appLinkHosts returns the distinct hosts of app_links entries in their declared order. Apple's Associated Domains name hosts alone, so a host with several paths appears once.
+func appLinkHosts(entries []string) []string {
+	var hosts []string
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		host, _ := projectcfg.SplitAppLink(entry)
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
 
 // appLinkDomains are full-app universal link entitlements. App Clips keep their separate appclips: domains and never inherit these claims.
 func (p *project) appLinkDomains() []any {
@@ -13,7 +30,7 @@ func (p *project) appLinkDomains() []any {
 		return nil
 	}
 	var domains []any
-	for _, host := range p.AppLinks {
+	for _, host := range appLinkHosts(p.AppLinks) {
 		domains = append(domains, "applinks:"+host)
 	}
 	return domains

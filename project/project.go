@@ -112,8 +112,10 @@ type Config struct {
 	URLSchemes []string `yaml:"url_schemes"`
 	// SingleInstance is "strict" for an app whose data two of its processes must never share, such as a database: on macOS, Windows and Linux its dev builds claim the single-instance lock too, quitting rather than handing their launch to a running copy, a lock it cannot take keeps it from starting, and nsgo dev stops the old process before it starts a reloaded one. On Android the app's process locks a file in NSGO_DATA_DIR and does not start while another process holds it. Empty keeps the default, where dev builds run beside any copy.
 	SingleInstance string `yaml:"single_instance"`
-	// AppLinks are the HTTPS hosts associated with the full app on iOS and
-	// Android; the app's server supplies their association files.
+	// AppLinks are the HTTPS hosts, optionally with a path, associated with the
+	// full app on iOS and Android; the app's server supplies their association
+	// files. A path with * matches any text. iOS and its signing claim each host
+	// alone, while Android claims the listed paths.
 	AppLinks []string `yaml:"app_links"`
 	// Shortcuts are static home-screen and desktop launcher shortcuts: iOS
 	// UIApplicationShortcutItems, Android res/xml/shortcuts.xml, macOS Dock

@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/nsgo-dev/nsgo/project"
 )
 
 // Manifest is what packaging fills into the runtime's manifest template.
@@ -27,7 +29,8 @@ type Manifest struct {
 	VersionCode int
 	// URLSchemes are the app's own links, registered on the launcher activity.
 	URLSchemes []string
-	// AppLinks are HTTPS hosts registered for Android's verified App Links.
+	// AppLinks are HTTPS hosts, optionally with a path, registered for
+	// Android's verified App Links.
 	AppLinks []string
 	// Shortcuts are static launcher shortcuts written to res/xml/shortcuts.xml.
 	Shortcuts []Shortcut
@@ -186,6 +189,8 @@ var androidAttrs = map[string]attrSpec{
 	"mimeType":            {0x01010026, typeString, nil},
 	"scheme":              {0x01010027, typeString, nil},
 	"host":                {0x01010028, typeString, nil},
+	"path":                {0x0101002a, typeString, nil},
+	"pathPattern":         {0x0101002c, typeString, nil},
 	"autoVerify":          {0x010104ee, typeBool, parseBool},
 	"label":               {0x01010001, typeString, nil},
 	"exported":            {0x01010010, typeBool, parseBool},
@@ -517,10 +522,19 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 		for _, scheme := range m.URLSchemes {
 			activity.kids = append(activity.kids, openLinkFilter(scheme))
 		}
-		for _, host := range m.AppLinks {
+		for _, link := range m.AppLinks {
+			host, path := project.SplitAppLink(link)
 			filter := openLinkFilter("https")
 			setAttr(filter, androidNS, "autoVerify", "true")
-			setAttr(child(filter, "data"), androidNS, "host", host)
+			data := child(filter, "data")
+			setAttr(data, androidNS, "host", host)
+			if path != "" {
+				if strings.Contains(path, "*") {
+					setAttr(data, androidNS, "pathPattern", androidPathPattern("/"+path))
+				} else {
+					setAttr(data, androidNS, "path", "/"+path)
+				}
+			}
 			activity.kids = append(activity.kids, filter)
 		}
 		if len(m.ShareTypes) > 0 {
@@ -695,6 +709,24 @@ func withActions(tag string, actions ...string) *node {
 		n.kids = append(n.kids, action)
 	}
 	return n
+}
+
+// androidPathPattern turns an app_links path, where * matches any text, into
+// Android's pathPattern glob, where .* matches any text and . is a wildcard.
+func androidPathPattern(path string) string {
+	var b strings.Builder
+	for i := range len(path) {
+		switch c := path[i]; c {
+		case '*':
+			b.WriteString(".*")
+		case '.', '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func openLinkFilter(scheme string) *node {

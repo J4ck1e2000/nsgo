@@ -857,7 +857,7 @@ func TestAppleSigningRegeneratesOnlyDeficientProfile(t *testing.T) {
 	}
 	asc.mu.Unlock()
 
-	p.AppLinks = []string{"example.com"}
+	p.AppLinks = []string{"example.com/orders/*", "example.com/invite"}
 	asc.resetCounts()
 	var out bytes.Buffer
 	opts.out = &out
@@ -1160,7 +1160,7 @@ func TestAppleSigningSpecsAllExtensions(t *testing.T) {
 			SignInWithApple: true,
 			Purchases:       true,
 		},
-		AppLinks: []string{"example.com"},
+		AppLinks: []string{"example.com/orders/*", "shop.example.com", "example.com/invite"},
 		Cloud:    cloudConfig{KVStore: true, Containers: []string{"iCloud.dev.example.full"}},
 		Mobile: projectcfg.MobileConfig{
 			AssetPacks: []assetPackConfig{{Name: "levels", Dir: "levels", Delivery: "install-time"}},
@@ -1183,10 +1183,17 @@ func TestAppleSigningSpecsAllExtensions(t *testing.T) {
 	if !slices.Equal(gotIOS, wantIOS) {
 		t.Fatalf("iOS bundle IDs = %v, want %v", gotIOS, wantIOS)
 	}
+	wantAssociated := []string{"applinks:example.com", "applinks:shop.example.com"}
+	if !slices.Equal(iosSpecs[0].requireAssociatedDom, wantAssociated) {
+		t.Fatalf("iOS App ID associated domains = %v, want %v", iosSpecs[0].requireAssociatedDom, wantAssociated)
+	}
 
 	watchSpecs := p.appleSigningSpecs([]string{"watchos"}, "/cache")
 	if len(watchSpecs) != 2 || watchSpecs[0].bundleID != "dev.example.full" || watchSpecs[1].bundleID != "dev.example.full.watchkitapp" {
 		t.Fatalf("watchOS specs = %+v", watchSpecs)
+	}
+	if !slices.Equal(watchSpecs[1].requireAssociatedDom, wantAssociated) {
+		t.Fatalf("watchOS App ID associated domains = %v, want %v", watchSpecs[1].requireAssociatedDom, wantAssociated)
 	}
 
 	tvSpecs := p.appleSigningSpecs([]string{"tvos"}, "/cache")

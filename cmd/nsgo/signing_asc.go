@@ -292,9 +292,9 @@ func (p *project) appleSigningSpecs(targets []string, cacheDir string) []applePr
 				addCap(&main.capabilities, "APPLE_ID_AUTH")
 				main.requireSignInWithApple = true
 			}
-			if len(p.AppLinks) > 0 {
+			if hosts := appLinkHosts(p.AppLinks); len(hosts) > 0 {
 				addCap(&main.capabilities, "ASSOCIATED_DOMAINS")
-				for _, host := range p.AppLinks {
+				for _, host := range hosts {
 					main.requireAssociatedDom = append(main.requireAssociatedDom, "applinks:"+host)
 				}
 			}
@@ -454,9 +454,9 @@ func (p *project) appleSigningSpecs(targets []string, cacheDir string) []applePr
 				addCap(&watch.capabilities, "APPLE_ID_AUTH")
 				watch.requireSignInWithApple = true
 			}
-			if len(p.AppLinks) > 0 {
+			if hosts := appLinkHosts(p.AppLinks); len(hosts) > 0 {
 				addCap(&watch.capabilities, "ASSOCIATED_DOMAINS")
-				for _, host := range p.AppLinks {
+				for _, host := range hosts {
 					watch.requireAssociatedDom = append(watch.requireAssociatedDom, "applinks:"+host)
 				}
 			}

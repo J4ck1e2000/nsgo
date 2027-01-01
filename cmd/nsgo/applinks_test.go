@@ -10,14 +10,19 @@ import (
 
 func TestAppLinksConfig(t *testing.T) {
 	for _, tc := range []struct{ hosts, wantError string }{
-		{"[EXAMPLE.com, shop.example.com]", ""},
+		{"['EXAMPLE.com/Orders/*', 'EXAMPLE.com/invite', 'shop.example.com']", ""},
+		{"['example.com/orders/*', 'EXAMPLE.COM/orders/*']", "listed twice"},
 		{"[example.com, EXAMPLE.COM]", "listed twice"},
-		{"['https://example.com']", "explicit DNS host"},
-		{"['example.com/path']", "explicit DNS host"},
-		{"['example.com:443']", "explicit DNS host"},
+		{"['https://example.com']", "without a scheme"},
+		{"['example.com/orders?x=1']", "has a query"},
+		{"['example.com/orders#top']", "has a fragment"},
+		{"['example.com:443']", "has a port"},
 		{"['*.example.com']", "explicit DNS host"},
 		{"['127.0.0.1']", "explicit DNS host"},
 		{"['localhost']", "explicit DNS host"},
+		{"['example.com/']", "empty path"},
+		{"['example.com', 'example.com/orders/*']", "both whole and with paths"},
+		{"['example.com/orders/*', 'example.com']", "both whole and with paths"},
 		{"['" + strings.Repeat("x", 64) + ".example.com']", "longer than 63"},
 	} {
 		dir := t.TempDir()
@@ -31,14 +36,14 @@ func TestAppLinksConfig(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || !slices.Equal(p.AppLinks, []string{"example.com", "shop.example.com"}) {
+		if err != nil || !slices.Equal(p.AppLinks, []string{"example.com/Orders/*", "example.com/invite", "shop.example.com"}) {
 			t.Fatalf("normalized hosts=%v, error=%v", p, err)
 		}
 	}
 }
 
 func TestAppLinksAppleEntitlements(t *testing.T) {
-	p := &project{ID: "dev.example.app", AppLinks: []string{"example.com", "shop.example.com"}, Widgets: []widgetKind{{Kind: "counter"}}}
+	p := &project{ID: "dev.example.app", AppLinks: []string{"example.com/orders/*", "shop.example.com", "example.com/invite", "example.com/orders/*"}, Widgets: []widgetKind{{Kind: "counter"}}}
 	want := []any{"applinks:example.com", "applinks:shop.example.com"}
 	ents := p.xcodeEntitlements(true, false)
 	if got, _ := ents[associatedDomainsEntitlement].([]any); !slices.Equal(got, want) {

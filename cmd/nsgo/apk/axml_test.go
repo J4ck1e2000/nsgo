@@ -528,6 +528,8 @@ func TestFrameworkAttributeIDs(t *testing.T) {
 		"mimeType":                    0x01010026,
 		"scheme":                      0x01010027,
 		"host":                        0x01010028,
+		"path":                        0x0101002a,
+		"pathPattern":                 0x0101002c,
 		"autoVerify":                  0x010104ee,
 		"exported":                    0x01010010,
 		"permission":                  0x01010006,

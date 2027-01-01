@@ -925,23 +925,62 @@ func (c *Config) validateWindowsUninstall() error {
 	return nil
 }
 
+// SplitAppLink splits an app_links entry into its host and optional path, with
+// no slash after the host and "" for an entry naming the whole host. The host
+// is lowercased; the path keeps its case.
+func SplitAppLink(entry string) (host, path string) {
+	host, path, _ = strings.Cut(entry, "/")
+	return strings.ToLower(host), strings.TrimLeft(path, "/")
+}
+
 func (c *Config) validateAppLinks() error {
-	seen := map[string]bool{}
+	seen := map[string]int{}
+	hosts := map[string]bool{}
 	for i, raw := range c.AppLinks {
-		domain := strings.ToLower(raw)
-		if strings.HasPrefix(domain, "*.") || !domainPattern.MatchString(domain) || len(domain) > 253 || net.ParseIP(domain) != nil {
-			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write example.com without a scheme, path, port or wildcard", i, raw)
+		if strings.Contains(raw, "?") {
+			return fmt.Errorf("app_links[%d] %q has a query; write the host and path alone, as example.com/orders/*", i, raw)
 		}
-		for label := range strings.SplitSeq(domain, ".") {
+		if strings.Contains(raw, "#") {
+			return fmt.Errorf("app_links[%d] %q has a fragment; write the host and path alone, as example.com/orders/*", i, raw)
+		}
+		hostPart, pathPart, withPath := strings.Cut(raw, "/")
+		if withPath {
+			pathPart = strings.TrimLeft(pathPart, "/")
+			if pathPart == "" {
+				return fmt.Errorf("app_links[%d] %q has an empty path; write example.com for the whole host or example.com/orders/* for a path", i, raw)
+			}
+		}
+		if strings.Contains(raw, "://") || strings.HasPrefix(hostPart, "https:") || strings.HasPrefix(hostPart, "http:") || strings.HasSuffix(hostPart, ":") {
+			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write the host and optional path without a scheme, as example.com or example.com/orders/*", i, raw)
+		}
+		if strings.Contains(hostPart, ":") {
+			return fmt.Errorf("app_links[%d] %q has a port; write the host and optional path without a port, as example.com or example.com/orders/*", i, raw)
+		}
+		host := strings.ToLower(hostPart)
+		if strings.HasPrefix(host, "*.") || !domainPattern.MatchString(host) || len(host) > 253 || net.ParseIP(host) != nil {
+			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write example.com or example.com/orders/* without a scheme, port or wildcard host", i, raw)
+		}
+		for label := range strings.SplitSeq(host, ".") {
 			if len(label) > 63 {
 				return fmt.Errorf("app_links[%d] %q has a DNS label longer than 63 bytes", i, raw)
 			}
 		}
-		if seen[domain] {
-			return fmt.Errorf("app_links[%d]: the host %q is listed twice", i, domain)
+		entry := host
+		if withPath {
+			entry = host + "/" + pathPart
 		}
-		seen[domain] = true
-		c.AppLinks[i] = domain
+		if j, ok := seen[entry]; ok {
+			return fmt.Errorf("app_links[%d]: %q is listed twice, at app_links[%d] too", i, entry, j)
+		}
+		seen[entry] = i
+		if use, ok := hosts[host]; ok {
+			if use != withPath {
+				return fmt.Errorf("app_links[%d]: the host %q is listed both whole and with paths (%q); write only the host or only paths for it", i, host, entry)
+			}
+		} else {
+			hosts[host] = withPath
+		}
+		c.AppLinks[i] = entry
 	}
 	return nil
 }
