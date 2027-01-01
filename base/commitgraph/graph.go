@@ -90,8 +90,9 @@ func (g Graph) Render(cx *core.Scope) core.Node {
 			core.Canvas{Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)},
 				Draw: func(d *core.Drawing, size core.Size) {
 					i := item()
-					collapsed := merge() && g.History.Collapsed(i.Hash)
-					painter{d: d, size: size, lane: float32(lane), rtl: env.RTL(), color: g.Color}.row(i.Row, merge(), collapsed)
+					isMerge := i.Merge && i.Row.Column >= 0
+					collapsed := isMerge && g.History.Collapsed(i.Hash)
+					painter{d: d, size: size, lane: float32(lane), rtl: env.RTL(), color: g.Color}.row(i.Row, isMerge, collapsed)
 				}},
 			core.Show{When: merge, Then: func(cx *core.Scope) core.Node {
 				return base.Button{LabelFunc: label, NoFocus: true, Expanded: func() bool { return !g.History.Collapsed(item().Hash) },
@@ -127,23 +128,25 @@ func (p painter) x(column int) float32 {
 	return x
 }
 
-// paint has the drawing fill and stroke with line's color.
-func (p painter) paint(line int) {
-	if p.color == nil {
-		p.d.FillFromView(core.PaintCurrentColor).StrokeFromView(core.PaintCurrentColor)
-		return
-	}
-	c := p.color(line)
-	p.d.SetFillColor(c).SetStrokeColor(c)
-}
-
 // row draws the lines of row and its commit's node.
 func (p painter) row(row Row, merge, collapsed bool) {
 	d, height := p.d, float32(p.size.Height)
 	top, mid, bottom := float32(0), height/2, height
 	d.SetLineWidth(1.5)
+	if p.color == nil {
+		d.FillFromView(core.PaintCurrentColor).StrokeFromView(core.PaintCurrentColor)
+	}
+	lastID := -1
+	var lastColor core.Color
 	for _, line := range row.Lines {
-		p.paint(line.ID)
+		if p.color != nil && line.ID != lastID {
+			c := p.color(line.ID)
+			if lastID < 0 || c != lastColor {
+				d.SetStrokeColor(c)
+				lastColor = c
+			}
+			lastID = line.ID
+		}
 		d.BeginPath()
 		switch {
 		case line.Top < 0:
@@ -158,7 +161,13 @@ func (p painter) row(row Row, merge, collapsed bool) {
 	if row.Column < 0 {
 		return
 	}
-	p.paint(row.Line)
+	if p.color != nil {
+		c := p.color(row.Line)
+		d.SetFillColor(c)
+		if lastID < 0 || c != lastColor {
+			d.SetStrokeColor(c)
+		}
+	}
 	p.node(p.x(row.Column), mid, merge, collapsed)
 }
 
@@ -189,12 +198,11 @@ func (p painter) disc(x, y, r float32) {
 	p.d.BeginPath().Arc(x, y, r, 0, 2*math.Pi, false).Fill()
 }
 
-// clear cuts what draw paints out of the graph, showing the row behind it.
-func (p painter) clear(draw func()) {
+// beginClear switches the drawing to cut shapes out of the graph, showing the
+// row behind it; the caller finishes with d.Restore().
+func (p painter) beginClear() {
 	opaque := core.RGB(0)
 	p.d.Save().SetComposite(core.CompositeDestinationOut).SetFillColor(opaque).SetStrokeColor(opaque)
-	draw()
-	p.d.Restore()
 }
 
 // node draws a commit: a ring, or a merge's disc with a chevron cut out of
@@ -203,27 +211,31 @@ func (p painter) node(x, y float32, merge, collapsed bool) {
 	d := p.d
 	if !merge {
 		p.disc(x, y, 4)
-		p.clear(func() { p.disc(x, y, 1.75) })
+		p.beginClear()
+		p.disc(x, y, 1.75)
+		d.Restore()
 		return
 	}
 	radius := float32(6.5)
 	if collapsed {
 		radius = 5.5
-		p.clear(func() { p.disc(x, y, 9.5) })
+		p.beginClear()
+		p.disc(x, y, 9.5)
+		d.Restore()
 		d.SetLineWidth(1.25).BeginPath().Arc(x, y, 8.5, 0, 2*math.Pi, false).Stroke()
 	}
 	p.disc(x, y, radius)
-	p.clear(func() {
-		d.SetLineWidth(1.5).BeginPath()
-		if collapsed {
-			side := float32(1)
-			if p.rtl {
-				side = -1
-			}
-			d.MoveTo(x-side, y-2.5).LineTo(x+1.5*side, y).LineTo(x-side, y+2.5)
-		} else {
-			d.MoveTo(x-2.75, y-1).LineTo(x, y+1.75).LineTo(x+2.75, y-1)
+	p.beginClear()
+	d.SetLineWidth(1.5).BeginPath()
+	if collapsed {
+		side := float32(1)
+		if p.rtl {
+			side = -1
 		}
-		d.Stroke()
-	})
+		d.MoveTo(x-side, y-2.5).LineTo(x+1.5*side, y).LineTo(x-side, y+2.5)
+	} else {
+		d.MoveTo(x-2.75, y-1).LineTo(x, y+1.75).LineTo(x+2.75, y-1)
+	}
+	d.Stroke()
+	d.Restore()
 }

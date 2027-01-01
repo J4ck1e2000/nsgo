@@ -57,10 +57,8 @@ var videoGST struct {
 	runDispose    func(uintptr)
 	findSource    func(uintptr, uintptr) uintptr
 	destroySource func(uintptr)
-	elementState  func(uintptr, *int32, *int32, uint64) int32
 
 	sourceAdded  uintptr
-	setState     func(uintptr, int32) int32
 	children     func(uintptr) uintptr
 	nextChild    func(uintptr, *gValue) int32
 	freeChildren func(uintptr)
@@ -78,7 +76,7 @@ func bindVideoGST() bool {
 	bindVideoGSTOnce.Do(func() {
 		bindVideoGSTVal = func() bool {
 			// gst_play_new aborts the process through g_error when playbin3 is missing.
-			if !gstFeature("scaletempo") || !gstFeature("playbin3") {
+			if !gstFeature("scaletempo") || !gstFeature("playbin3") || !loadSound() {
 				return false
 			}
 			libraries := []struct {
@@ -102,9 +100,9 @@ func bindVideoGST() bool {
 					"gst_mini_object_unref": &videoGST.miniUnref,
 					"gst_sample_get_caps":   &videoGST.sampleCaps, "gst_sample_get_buffer": &videoGST.sampleBuffer,
 					"gst_caps_get_structure": &videoGST.capsStructure, "gst_structure_get_int": &videoGST.structureInt,
-					"gst_buffer_extract_dup": &videoGST.extract, "gst_element_get_state": &videoGST.elementState,
-					"gst_element_set_state": &videoGST.setState, "gst_bin_iterate_elements": &videoGST.children,
-					"gst_iterator_next": &videoGST.nextChild, "gst_iterator_free": &videoGST.freeChildren,
+					"gst_buffer_extract_dup":   &videoGST.extract,
+					"gst_bin_iterate_elements": &videoGST.children,
+					"gst_iterator_next":        &videoGST.nextChild, "gst_iterator_free": &videoGST.freeChildren,
 				}},
 				{"libgstapp-1.0.so.0", map[string]any{
 					"gst_app_sink_set_caps": &videoGST.setCaps, "gst_app_sink_try_pull_sample": &videoGST.pullSample,
@@ -225,6 +223,7 @@ type gstVideo struct {
 	headerKey                          uintptr
 	key                                uintptr
 	rate                               float32
+	audio                              gstPlayAudio
 	appSink                            bool
 	framePending                       atomic.Bool
 	// Monotonic preroll progress markers; each forward step resets the load stall timer.
@@ -267,7 +266,19 @@ func openGSTVideo(w *window, v *view, file uintptr, headers *driver.VideoHeaders
 	}
 	videoGST.refSink(p.sink)
 	videoGST.setObject(pipeline, cstr("video-sink"), p.sink, uintptr(0))
+	// Clear GST_PLAY_FLAG_DEINTERLACE so playsink does not insert vdbin
+	// (vdconv + deinterlace) upstream of vbin's vqueue: tearing down a
+	// playbin3 that is still opening can otherwise race playsink's unlocked
+	// vdbin cleanup against multiqueue negotiating caps into deinterlace and
+	// crash in gst_pad_template_get_caps (nsgo#6813).
+	const gstPlayFlagDeinterlace uint32 = 0x200
+	var flags uint32
+	gObjectGet(pipeline, cstr("flags"), &flags, uintptr(0))
+	if flags&gstPlayFlagDeinterlace != 0 {
+		videoGST.setObject(pipeline, cstr("flags"), flags&^gstPlayFlagDeinterlace, uintptr(0))
+	}
 	gSignalConnect(pipeline, "deep-element-added", videoGST.sourceAdded, 0)
+	honorNoProxy(pipeline)
 	p.stream = gObjectNew(videoGST.streamType, nil)
 	gstVideos[p.stream] = p
 	// GtkMediaStream and the play signal adapter both use the GTK main context. Register before setting the URI or prerolling.
@@ -289,6 +300,12 @@ func openGSTVideo(w *window, v *view, file uintptr, headers *driver.VideoHeaders
 			gSignalConnect(p.image, "invalidate-size", videoGST.sizeChanged, p.stream),
 		}
 	}
+	// Before the pipeline starts, so an autoplaying muted video never sounds. Later changes go through audio.
+	muted := boolInt(v.video.config.Muted)
+	volume := gstPlayVolume(float64(min(max(v.video.config.Volume, 0), 1)))
+	videoGST.mute(p.play, muted)
+	videoGST.volume(p.play, volume)
+	p.audio.init(muted, volume)
 	uri := videoGST.fileURI(file)
 	if headers.Len() > 0 {
 		nextGSTVideo++
@@ -344,7 +361,7 @@ func (p *gstVideo) close() {
 		}
 	}
 	if p.play != 0 {
-		retireGSTPlay(p.play, p.adapter)
+		retireGSTPlay(p.play, p.adapter, p.audio.wait)
 		p.play, p.adapter = 0, 0
 	}
 	if p.sink != 0 {
@@ -357,39 +374,95 @@ func (p *gstVideo) close() {
 	}
 }
 
-// retireGSTPlay releases a closed video's player, and its signal adapter, on a goroutine of their own, which keeps the player's last reference.
+// retireGSTPlay releases a closed video's player, and its signal adapter, through retireGSTPipeline, whose goroutine keeps the player's last reference. applied waits for the volume changes still using the player.
 //
-// Disposing a GstPlay joins its thread, which tears the pipeline down, and that can block for good: GStreamer before 1.24.11 deadlocks when a source is torn down while it is still being typefound (urisourcebin takes its state lock from the typefind thread, gstreamer#4075), as it is when a source changes right after it opened. Joined from the GTK thread, that freezes the app. Nor may the last reference drop on whichever thread holds one last: the player's own thread, and the streaming threads that read its properties from playbin's notify handlers, take passing references too, and GStreamer before upstream's "play: solve crash during dispose" either finalizes the player on its own thread without joining it, which then runs on freed memory, or joins it from a streaming thread the teardown waits for.
+// Disposing a GstPlay joins its thread, which tears the pipeline down, and that can block for good. Besides an output that hangs as it opens, GStreamer before 1.24.11 deadlocks when a source is torn down while it is still being typefound (urisourcebin takes its state lock from the typefind thread, gstreamer#4075), as it is when a source changes right after it opened. Nor may the last reference drop on whichever thread holds one last: the player's own thread, and the streaming threads that read its properties from playbin's notify handlers, take passing references too, and GStreamer before upstream's "play: solve crash during dispose" either finalizes the player on its own thread without joining it, which then runs on freed memory, or joins it from a streaming thread the teardown waits for.
 //
-// So the adapter stops dispatching on the GTK thread first, while it is not dispatching, and the goroutine waits for the pipeline to settle, disposes the player itself, joining its thread there, and then lets the adapter go. A pipeline GStreamer deadlocks keeps the goroutine, rather than the GTK thread. The disposed player is never unreferenced: its dispose does not expect to run twice and would log a critical warning on the second run, and what it still holds after the first is a few strings and tags.
-func retireGSTPlay(play, adapter uintptr) {
+// So the adapter stops dispatching on the GTK thread first, while it is not dispatching, and the goroutine waits for the pipeline to settle, disposes the player itself, joining its thread there, and then lets the adapter go. The disposed player is never unreferenced: its dispose does not expect to run twice and would log a critical warning on the second run, and what it still holds after the first is a few strings and tags.
+func retireGSTPlay(play, adapter uintptr, applied func()) {
 	if source := videoGST.findSource(0, adapter); source != 0 {
 		videoGST.destroySource(source)
 	}
-	go func() {
-		settleGSTPlay(play)
+	pipeline := videoGST.pipeline(play)
+	retireGSTPipeline(pipeline, func() {
+		applied()
+		awaitGSTPlayStart(pipeline)
+	}, 5*time.Second, func() {
+		gObjectUnref(pipeline)
 		videoGST.runDispose(play)
 		gObjectUnref(adapter)
-	}()
+	})
 }
 
-// settleGSTPlay waits, for a few seconds at most, for a closed player's pipeline to finish the state change it is in, so the player is not stopped while its source is still being typefound, which is where GStreamer before 1.24.11 deadlocks. A player closed right after it opened may not have started pausing yet, so it first waits for that.
-func settleGSTPlay(play uintptr) {
+// awaitGSTPlayStart waits, for a second at most, for a player closed right after it opened to start pausing: only then can retireGSTPipeline wait for its source to be typefound, which is where GStreamer before 1.24.11 deadlocks.
+func awaitGSTPlayStart(pipeline uintptr) {
 	const (
 		paused       = 3 // GST_STATE_PAUSED
 		stateFailure = 0 // GST_STATE_CHANGE_FAILURE
-		prerollNanos = uint64(5 * time.Second)
 	)
-	pipeline := videoGST.pipeline(play)
-	defer gObjectUnref(pipeline)
 	var state, pending int32
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if videoGST.elementState(pipeline, &state, &pending, 0) == stateFailure || state >= paused || pending >= paused {
-			break
+		if gstElementGetState(pipeline, &state, &pending, 0) == stateFailure || state >= paused || pending >= paused {
+			return
 		}
 	}
-	videoGST.elementState(pipeline, &state, &pending, prerollNanos)
 }
+
+// gstPlayAudio sets a GstPlay's mute and volume off the GTK thread, the latest values last: playsink holds the lock both need while it opens the audio output, which can hang (retireGSTPipeline).
+type gstPlayAudio struct {
+	mu               sync.Mutex
+	muted            int32
+	volume           float64
+	applied          bool
+	appliedMuted     int32
+	appliedVolume    float64
+	changed, running bool
+	work             sync.WaitGroup
+}
+
+func (a *gstPlayAudio) init(muted int32, volume float64) {
+	a.mu.Lock()
+	a.muted, a.volume = muted, volume
+	a.applied, a.appliedMuted, a.appliedVolume = true, muted, volume
+	a.mu.Unlock()
+}
+
+func (a *gstPlayAudio) set(play uintptr, muted int32, volume float64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.running && a.applied && a.appliedMuted == muted && a.appliedVolume == volume {
+		return
+	}
+	a.muted, a.volume, a.changed = muted, volume, true
+	if a.running {
+		return
+	}
+	a.running = true
+	a.work.Go(func() { a.apply(play) })
+}
+
+func (a *gstPlayAudio) apply(play uintptr) {
+	for {
+		a.mu.Lock()
+		muted, volume, changed := a.muted, a.volume, a.changed
+		a.changed, a.running = false, changed
+		if changed {
+			a.applied, a.appliedMuted, a.appliedVolume = true, muted, volume
+		}
+		a.mu.Unlock()
+		if !changed {
+			return
+		}
+		videoGST.mute(play, muted)
+		videoGST.volume(play, volume)
+	}
+}
+
+// wait returns once no change is being set.
+func (a *gstPlayAudio) wait() { a.work.Wait() }
+
+// gstPlayVolume is GstPlay's linear volume for GTK's cubic one.
+func gstPlayVolume(volume float64) float64 { return volume * volume * volume }
 
 // videoSourceAdded runs on the thread that changes the pipeline's state when an element joins one of its bins. When uridecodebin3 adds its urisourcebin, it brings its decodebin3 to PAUSED first.
 //
@@ -403,7 +476,7 @@ func videoSourceAdded(_, bin, element, _ uintptr) {
 		iteratorOK = 1 // GST_ITERATOR_OK
 	)
 	var state, pending int32
-	if videoGST.elementState(bin, &state, &pending, 0); state < paused && pending < paused {
+	if gstElementGetState(bin, &state, &pending, 0); state < paused && pending < paused {
 		return
 	}
 	children := videoGST.children(bin)
@@ -415,8 +488,8 @@ func videoSourceAdded(_, bin, element, _ uintptr) {
 		if goString(videoGST.typeName(decoder)) != "GstDecodebin3" {
 			continue
 		}
-		if videoGST.elementState(decoder, &state, &pending, 0); state < paused && pending < paused {
-			videoGST.setState(decoder, paused)
+		if gstElementGetState(decoder, &state, &pending, 0); state < paused && pending < paused {
+			gstElementSetState(decoder, paused)
 		}
 		return
 	}
@@ -560,8 +633,7 @@ func videoStreamSeek(stream uintptr, micros int64) {
 
 func videoStreamAudio(stream uintptr, muted int32, volume float64) {
 	if p := gstVideos[stream]; p != nil {
-		videoGST.mute(p.play, muted)
-		videoGST.volume(p.play, volume*volume*volume)
+		p.audio.set(p.play, muted, gstPlayVolume(volume))
 	}
 }
 

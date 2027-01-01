@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -357,6 +359,38 @@ func TestWriteWebWasmCopiesRunsEncodingsInParallel(t *testing.T) {
 	}
 }
 
+// web.brotli_quality sets how hard the .br copy is compressed, and quality 11 finds repeats further apart than the default window.
+func TestPrecompressWebFilesBrotliQuality(t *testing.T) {
+	// Incompressible data repeated 5 MiB later: inside a 16 MiB window, outside the default 4 MiB one. The zeros before it keep the default's copy smaller than the module, since a copy that is not is dropped.
+	block := make([]byte, 5<<20)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(block)
+	raw := slices.Concat(make([]byte, 64<<10), block, block[:1<<20])
+	size := func(quality int) int {
+		path := filepath.Join(t.TempDir(), "app.wasm")
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := precompressWebFiles([]string{path}, "off", quality); err != nil {
+			t.Fatal(err)
+		}
+		compressed, err := os.ReadFile(path + ".br")
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := io.ReadAll(brotli.NewReader(bytes.NewReader(compressed)))
+		if err != nil || !bytes.Equal(back, raw) {
+			t.Fatalf("quality %d: the copy does not decode to the module: %v", quality, err)
+		}
+		return len(compressed)
+	}
+	if fast := size(0); fast < len(block)+1<<20 {
+		t.Errorf("the default wrote %d bytes of %d, so its window reaches the repeat and the check below proves nothing", fast, len(raw))
+	}
+	if best := size(11); best > len(block)+len(block)/100 {
+		t.Errorf("quality 11 wrote %d bytes, want about the %d of the block that does not repeat", best, len(block))
+	}
+}
+
 func TestPrecompressWebFilesCleansUpOnError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "chunk.wasm")
@@ -369,7 +403,7 @@ func TestPrecompressWebFilesCleansUpOnError(t *testing.T) {
 	wasmEncodings[1].compress = func(w io.Writer) io.WriteCloser {
 		return failingWriteCloser{err: errors.New("boom")}
 	}
-	if _, err := precompressWebFiles([]string{path}, "gzip"); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, err := precompressWebFiles([]string{path}, "gzip", 0); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("precompressWebFiles error = %v, want boom", err)
 	}
 	for _, ext := range []string{".br", ".gz", ".gzip", ".brotli"} {

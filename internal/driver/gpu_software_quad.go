@@ -65,6 +65,7 @@ func (c *softDrawCtx) readyQuad() *softQuad {
 		l.ctx.fragLocals = make([]irVal, len(c.fragLocals))
 		l.ctx.interpVaryings = make([]irVal, len(c.interpVaryings))
 		l.ctx.callStack = nil
+		l.ctx.temps = irTemps{}
 		l.ctx.localStorage = nil
 		l.quad = q
 		l.index = i

@@ -3,10 +3,11 @@ package richeditor
 import (
 	"errors"
 	"fmt"
-	"html"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
 )
@@ -14,8 +15,42 @@ import (
 // WriteHTML writes a node as Tiptap's HTML.
 func WriteHTML(n *Node) string {
 	var b strings.Builder
+	if n.Content != nil {
+		b.Grow(n.Content.Size*2 + 64)
+	}
 	writeHTMLNode(&b, n)
 	return b.String()
+}
+
+// writeHTMLEscaped writes html.EscapeString(s) directly to b without allocating
+// an intermediate string copy.
+func writeHTMLEscaped(b *strings.Builder, s string) {
+	start := 0
+	for i := range len(s) {
+		var esc string
+		switch s[i] {
+		case '&':
+			esc = "&amp;"
+		case '\'':
+			esc = "&#39;"
+		case '<':
+			esc = "&lt;"
+		case '>':
+			esc = "&gt;"
+		case '"':
+			esc = "&#34;"
+		default:
+			continue
+		}
+		if start < i {
+			b.WriteString(s[start:i])
+		}
+		b.WriteString(esc)
+		start = i + 1
+	}
+	if start < len(s) {
+		b.WriteString(s[start:])
+	}
 }
 
 var htmlTags = map[string]string{"paragraph": "p", "blockquote": "blockquote", "bulletList": "ul", "orderedList": "ol", "listItem": "li",
@@ -25,49 +60,79 @@ var htmlMarks = map[string]string{"bold": "strong", "italic": "em", "strike": "s
 
 // writeHTMLInline writes inline content, escape its text.
 func writeHTMLInline(b *strings.Builder, n *Node, escape func(string) string) {
-	marks := withoutScriptLinks(n.Marks)
+	var marks []*Mark
+	if len(n.Marks) > 0 {
+		marks = withoutScriptLinks(n.Marks)
+	}
 	for _, m := range marks {
 		if m.Type.Name == "link" {
 			href, _ := m.Attrs["href"].(string)
-			fmt.Fprintf(b, `<a href="%s"`, html.EscapeString(href))
+			b.WriteString(`<a href="`)
+			writeHTMLEscaped(b, href)
+			b.WriteByte('"')
 			if title, _ := m.Attrs["title"].(string); title != "" {
-				fmt.Fprintf(b, ` title="%s"`, html.EscapeString(title))
+				b.WriteString(` title="`)
+				writeHTMLEscaped(b, title)
+				b.WriteByte('"')
 			}
-			b.WriteString(">")
+			b.WriteByte('>')
 		} else if tag := htmlMarks[m.Type.Name]; tag != "" {
-			b.WriteString("<" + tag + ">")
+			b.WriteByte('<')
+			b.WriteString(tag)
+			b.WriteByte('>')
 		}
 	}
 	switch {
 	case n.IsText():
-		b.WriteString(escape(n.Text))
+		if escape == nil {
+			writeHTMLEscaped(b, n.Text)
+		} else {
+			b.WriteString(escape(n.Text))
+		}
 	case n.Type.Name == "hardBreak":
 		b.WriteString("<br>")
 	case n.Type.Name == "inlineImage":
-		fmt.Fprintf(b, `<img src="%s" alt="%s"`, html.EscapeString(n.AttrStr("src")), html.EscapeString(n.AttrStr("alt")))
+		b.WriteString(`<img src="`)
+		writeHTMLEscaped(b, n.AttrStr("src"))
+		b.WriteString(`" alt="`)
+		writeHTMLEscaped(b, n.AttrStr("alt"))
+		b.WriteByte('"')
 		if title := n.AttrStr("title"); title != "" {
-			fmt.Fprintf(b, ` title="%s"`, html.EscapeString(title))
+			b.WriteString(` title="`)
+			writeHTMLEscaped(b, title)
+			b.WriteByte('"')
 		}
-		b.WriteString(">")
+		b.WriteByte('>')
 	case n.Type.Spec.LeafText != nil:
-		fmt.Fprintf(b, `<span data-type="%s" data-id="%s"`, n.Type.Name, html.EscapeString(n.AttrStr("id")))
+		b.WriteString(`<span data-type="`)
+		b.WriteString(n.Type.Name)
+		b.WriteString(`" data-id="`)
+		writeHTMLEscaped(b, n.AttrStr("id"))
+		b.WriteByte('"')
 		if label := n.AttrStr("label"); label != "" {
-			fmt.Fprintf(b, ` data-label="%s"`, html.EscapeString(label))
+			b.WriteString(` data-label="`)
+			writeHTMLEscaped(b, label)
+			b.WriteByte('"')
 		}
-		b.WriteString(">" + html.EscapeString(n.Type.Spec.LeafText(n)) + "</span>")
+		b.WriteByte('>')
+		writeHTMLEscaped(b, n.Type.Spec.LeafText(n))
+		b.WriteString("</span>")
 	}
 	for _, m := range slices.Backward(marks) {
+
 		if m.Type.Name == "link" {
 			b.WriteString("</a>")
 		} else if tag := htmlMarks[m.Type.Name]; tag != "" {
-			b.WriteString("</" + tag + ">")
+			b.WriteString("</")
+			b.WriteString(tag)
+			b.WriteByte('>')
 		}
 	}
 }
 
 func writeHTMLNode(b *strings.Builder, n *Node) {
 	if n.IsText() || n.IsInline() {
-		writeHTMLInline(b, n, html.EscapeString)
+		writeHTMLInline(b, n, nil)
 		return
 	}
 	kids := func() {
@@ -77,18 +142,40 @@ func writeHTMLNode(b *strings.Builder, n *Node) {
 	}
 	switch n.Type.Name {
 	case "heading":
-		tag := "h" + strconv.Itoa(max(int(n.AttrNum("level")), 1))
-		b.WriteString("<" + tag + ">")
+		lvl := max(int(n.AttrNum("level")), 1)
+		var buf [12]byte
+		num := strconv.AppendInt(buf[:0], int64(lvl), 10)
+		b.WriteString("<h")
+		b.Write(num)
+		b.WriteByte('>')
 		kids()
-		b.WriteString("</" + tag + ">")
+		b.WriteString("</h")
+		b.Write(num)
+		b.WriteByte('>')
 	case "codeBlock":
-		b.WriteString("<pre><code>" + html.EscapeString(n.TextContent()) + "</code></pre>")
+		b.WriteString("<pre><code>")
+		writeHTMLEscaped(b, n.TextContent())
+		b.WriteString("</code></pre>")
 	case "horizontalRule":
 		b.WriteString("<hr>")
 	case "image":
-		fmt.Fprintf(b, `<img src="%s" alt="%s">`, html.EscapeString(n.AttrStr("src")), html.EscapeString(n.AttrStr("alt")))
+		b.WriteString(`<img src="`)
+		writeHTMLEscaped(b, n.AttrStr("src"))
+		b.WriteString(`" alt="`)
+		writeHTMLEscaped(b, n.AttrStr("alt"))
+		b.WriteString(`">`)
 	case "taskItem":
-		fmt.Fprintf(b, `<li data-type="taskItem" data-checked="%v">`, n.Attrs["checked"])
+		b.WriteString(`<li data-type="taskItem" data-checked="`)
+		if checked, ok := n.Attrs["checked"].(bool); ok {
+			if checked {
+				b.WriteString("true")
+			} else {
+				b.WriteString("false")
+			}
+		} else {
+			fmt.Fprintf(b, "%v", n.Attrs["checked"])
+		}
+		b.WriteString(`">`)
 		kids()
 		b.WriteString("</li>")
 	case "details":
@@ -106,28 +193,39 @@ func writeHTMLNode(b *strings.Builder, n *Node) {
 		if tag == "" {
 			tag = "div"
 		}
-		b.WriteString("<" + tag)
+		b.WriteByte('<')
+		b.WriteString(tag)
 		if isCellType(n.Type) {
+			var numBuf [24]byte
 			if c := colspan(n); c > 1 {
-				fmt.Fprintf(b, ` colspan="%d"`, c)
+				b.WriteString(` colspan="`)
+				b.Write(strconv.AppendInt(numBuf[:0], int64(c), 10))
+				b.WriteByte('"')
 			}
 			if r := rowspan(n); r > 1 {
-				fmt.Fprintf(b, ` rowspan="%d"`, r)
+				b.WriteString(` rowspan="`)
+				b.Write(strconv.AppendInt(numBuf[:0], int64(r), 10))
+				b.WriteByte('"')
 			}
 			if w := colwidth(n); w != nil {
-				parts := make([]string, len(w))
+				b.WriteString(` data-colwidth="`)
 				for i, v := range w {
-					parts[i] = strconv.FormatFloat(v, 'f', -1, 64)
+					if i > 0 {
+						b.WriteByte(',')
+					}
+					b.Write(strconv.AppendFloat(numBuf[:0], v, 'f', -1, 64))
 				}
-				fmt.Fprintf(b, ` data-colwidth="%s"`, strings.Join(parts, ","))
+				b.WriteByte('"')
 			}
 		}
 		if n.Type.Name == "taskList" {
 			b.WriteString(` data-type="taskList"`)
 		}
-		b.WriteString(">")
+		b.WriteByte('>')
 		kids()
-		b.WriteString("</" + tag + ">")
+		b.WriteString("</")
+		b.WriteString(tag)
+		b.WriteByte('>')
 	}
 }
 
@@ -217,13 +315,14 @@ func (h *htmlReader) blocks(n *nethtml.Node, marks []*Mark) []*Node {
 		out = append(out, h.block(c, marks)...)
 	}
 	flush()
-	var kept []*Node
-	for _, n := range out {
-		if n != nil {
-			kept = append(kept, n)
+	kept := 0
+	for _, node := range out {
+		if node != nil {
+			out[kept] = node
+			kept++
 		}
 	}
-	return kept
+	return out[:kept]
 }
 
 func (h *htmlReader) block(n *nethtml.Node, marks []*Mark) []*Node {
@@ -295,11 +394,14 @@ func (h *htmlReader) block(n *nethtml.Node, marks []*Mark) []*Node {
 					if d.Data == "th" {
 						name = "tableHeader"
 					}
-					attrs := Attrs{}
+					var attrs Attrs
 					if v, err := strconv.Atoi(strings.TrimSpace(attrOf(d, "colspan"))); (err == nil || errors.Is(err, strconv.ErrRange)) && v > 1 {
-						attrs["colspan"] = min(v, maxTableSpan)
+						attrs = Attrs{"colspan": min(v, maxTableSpan)}
 					}
 					if v, err := strconv.Atoi(strings.TrimSpace(attrOf(d, "rowspan"))); (err == nil || errors.Is(err, strconv.ErrRange)) && v > 1 {
+						if attrs == nil {
+							attrs = Attrs{}
+						}
 						attrs["rowspan"] = min(v, maxTableSpan)
 					}
 					if w := attrOf(d, "data-colwidth"); w != "" {
@@ -307,6 +409,9 @@ func (h *htmlReader) block(n *nethtml.Node, marks []*Mark) []*Node {
 						for p := range strings.SplitSeq(w, ",") {
 							f, _ := strconv.ParseFloat(p, 64)
 							widths = append(widths, f)
+						}
+						if attrs == nil {
+							attrs = Attrs{}
 						}
 						attrs["colwidth"] = widths
 					}
@@ -344,17 +449,88 @@ func (h *htmlReader) inline(n *nethtml.Node, marks []*Mark) []*Node {
 	return out
 }
 
+// collapseHTMLWhitespace collapses runs of Unicode whitespace to single spaces
+// matching strings.Join(strings.Fields(s), " ") while preserving a single
+// leading/trailing space when s begins/ends with ' ' or '\n' and contains
+// non-whitespace text. Returns s unchanged with zero allocations when already
+// normalized.
+func collapseHTMLWhitespace(s string) string {
+	if s == "" {
+		return ""
+	}
+	// Fast check: pure ASCII with no control whitespace and no consecutive spaces.
+	normalized := true
+	hasNonSpace := false
+	prevSpace := false
+	for i := range len(s) {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			normalized = false
+			break
+		}
+		if c == ' ' {
+			if prevSpace {
+				normalized = false
+				break
+			}
+			prevSpace = true
+		} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			normalized = false
+			break
+		} else {
+			hasNonSpace = true
+			prevSpace = false
+		}
+	}
+	if normalized {
+		if !hasNonSpace {
+			return ""
+		}
+		return s
+	}
+	// Single-pass builder matching strings.Join(strings.Fields(s), " ") plus
+	// leading/trailing ' ' when s starts/ends with ' ' or '\n'.
+	var b strings.Builder
+	b.Grow(len(s))
+	leadSpace := s[0] == ' ' || s[0] == '\n'
+	trailSpace := s[len(s)-1] == ' ' || s[len(s)-1] == '\n'
+	inWord := false
+	needSpace := false
+	hasWord := false
+	for i := 0; i < len(s); {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			if inWord {
+				inWord = false
+				needSpace = true
+			}
+		} else {
+			if !hasWord {
+				if leadSpace {
+					b.WriteByte(' ')
+				}
+				hasWord = true
+			} else if needSpace {
+				b.WriteByte(' ')
+				needSpace = false
+			}
+			b.WriteString(s[i : i+sz])
+			inWord = true
+		}
+		i += sz
+	}
+	if !hasWord {
+		return ""
+	}
+	if trailSpace {
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
 func (h *htmlReader) inlineOf(n *nethtml.Node, marks []*Mark) []*Node {
 	if n.Type == nethtml.TextNode {
-		text := strings.Join(strings.Fields(n.Data), " ")
-		if strings.TrimSpace(n.Data) != "" {
-			if len(n.Data) > 0 && (n.Data[0] == ' ' || n.Data[0] == '\n') {
-				text = " " + text
-			}
-			if last := n.Data[len(n.Data)-1]; last == ' ' || last == '\n' {
-				text += " "
-			}
-		}
+		text := collapseHTMLWhitespace(n.Data)
 		if text == "" {
 			return nil
 		}

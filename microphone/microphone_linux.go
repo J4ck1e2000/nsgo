@@ -12,9 +12,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+
+	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 const (
@@ -235,16 +238,13 @@ func authorizeSystem() error {
 	return fmt.Errorf("%w: neither libpulse.so.0 nor libasound.so.2 is available", ErrUnavailable)
 }
 
-// CaptureFrom records 16-bit mono PCM at rate hertz from device (one of Devices' IDs, or the system's default input for "") via PulseAudio (or PipeWire's PulseAudio compatibility layer) with an ALSA fallback for the default input, passing samples to the callback until the Stream stops or the input stream ends.
+// CaptureFrom records 16-bit mono PCM at rate hertz from device (one of Devices' IDs, or the system's default input for "") via PulseAudio (or PipeWire's PulseAudio compatibility layer) with an ALSA fallback for the default input, passing samples to the callback until the Stream stops or the input stream ends. It returns once the input is open, or ErrUnavailable if that takes longer than 8 seconds.
 func CaptureFrom(device string, rate int, samples func([]int16)) (*Stream, error) {
 	if reachable() {
 		return recorderCapture(device, rate, samples)
 	}
 	if rate <= 0 {
 		return nil, errors.New("microphone: sample rate must be positive")
-	}
-	if device != "" && !hasDevice(device) {
-		return nil, ErrNoDevice
 	}
 	if err := authorizeSystem(); err != nil {
 		return nil, err
@@ -263,13 +263,49 @@ func CaptureFrom(device string, rate int, samples func([]int16)) (*Stream, error
 }
 
 func openWAVCapture(device string, rate, channels int, onSamples func([]int16), onInterrupt func(bool), onError func(error)) (*captureSession, error) {
-	if device != "" && !hasDevice(device) {
-		return nil, ErrNoDevice
-	}
 	return openLinuxCapture(device, rate, channels, true, onSamples, onInterrupt, onError)
 }
 
+// captureWait bounds how long an input may take to open, finding it and falling back to other formats included. It is what an output gets (audioOutputWait in internal/platform/linux), as an input can be the same sleeping Bluetooth headset.
+const captureWait = 8 * time.Second
+
+// openLinuxCapture opens the input, or fails with ErrUnavailable once captureWait has passed or the app is to end. An input that opens after that is closed at once, and its samples go nowhere.
 func openLinuxCapture(device string, rate, channels int, allowFallback bool, onSamples func([]int16), onInterrupt func(bool), onError func(error)) (*captureSession, error) {
+	return openCaptureWithin(captureWait, syswait.Quitting(), onSamples, onError, func(onSamples func([]int16), onError func(error)) (*captureSession, error) {
+		if device != "" {
+			if devices, _ := pulseSources(); !containsDevice(devices, device) {
+				return nil, ErrNoDevice
+			}
+		}
+		return tryLinuxCapture(device, rate, channels, allowFallback, onSamples, onInterrupt, onError)
+	})
+}
+
+func openCaptureWithin(limit time.Duration, quitting <-chan struct{}, onSamples func([]int16), onError func(error), open func(func([]int16), func(error)) (*captureSession, error)) (*captureSession, error) {
+	var gone atomic.Bool
+	sess, err := syswait.Within("the input", limit, quitting, func() (*captureSession, error) {
+		return open(func(samples []int16) {
+			if !gone.Load() {
+				onSamples(samples)
+			}
+		}, func(err error) {
+			if onError != nil && !gone.Load() {
+				onError(err)
+			}
+		})
+	}, func(sess *captureSession, err error) {
+		if err == nil {
+			sess.stop()
+		}
+	})
+	if errors.Is(err, syswait.ErrNoAnswer) || errors.Is(err, syswait.ErrQuitting) {
+		gone.Store(true)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return sess, err
+}
+
+func tryLinuxCapture(device string, rate, channels int, allowFallback bool, onSamples func([]int16), onInterrupt func(bool), onError func(error)) (*captureSession, error) {
 	channelList := []int{max(channels, 1)}
 	if allowFallback && channels == 2 {
 		channelList = []int{2, 1}

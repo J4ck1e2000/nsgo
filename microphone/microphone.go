@@ -164,6 +164,8 @@ func (r *Recording) Dropped() time.Duration {
 }
 
 // RecordWAV records 16-bit PCM WAV to the file name in the app's recordings directory, private storage under the app's data directory, until it stops or ends by itself. The file goes under a temporary name until then, and its header follows what was written about once a second, so a file whose app was killed plays up to its last second; the next RecordWAV repairs it under its name and Earlier reports it, in that process or a later one, until the app takes it. It asks for the microphone as Authorize does and waits for the answer, so call it off the UI. It records directly on macOS, iOS, Windows and Linux, buffering several seconds of audio to absorb brief disk stalls; if writes stall longer than the buffer, silence of the same length is written for the gap to preserve timing and Recording.Dropped reports the lost duration. On Android it records in the runtime's foreground service, through a hidden activity and the screen going off, and starts only while an activity of the app is visible, in an app whose nsgo.yaml sets android.recording; it reports ErrUnsupported elsewhere. From Android 13 the service's notification shows only once the user lets the app post notifications, so the first RecordWAV asks for POST_NOTIFICATIONS with RECORD_AUDIO, or alone where RECORD_AUDIO is granted; a user who refuses notifications still records, without a visible notification.
+//
+// On Linux it returns ErrUnavailable if the input takes longer than 8 seconds to open.
 func RecordWAV(name string, o RecordOptions) (*Recording, error) {
 	if name == "" || strings.ContainsAny(name, "/\\\x00") || strings.HasPrefix(name, ".") {
 		return nil, &fs.PathError{Op: "record", Path: name, Err: fs.ErrInvalid}

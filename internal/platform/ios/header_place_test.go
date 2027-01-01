@@ -55,8 +55,12 @@ func TestHeaderViewsStandInTheMiddleOfTheirGlass(t *testing.T) {
 	pressed := func(what string) {
 		t.Helper()
 		got = nil
+		edge := core.Points(2)
+		if ios.CutsHeaderViews() {
+			edge += max(0, (now.Height-36)/2)
+		}
 		for _, id := range []string{"left", "right"} {
-			for _, y := range []core.Points{2, now.Height / 2, now.Height - 2} {
+			for _, y := range []core.Points{edge, now.Height / 2, now.Height - edge} {
 				na.PressAt("id:"+id, core.Point{X: now.Width / 2, Y: y})
 			}
 		}

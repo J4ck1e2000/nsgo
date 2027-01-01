@@ -89,6 +89,19 @@ func (v *view) outward(p driver.Point) driver.Point {
 	return p
 }
 
+// outOfView maps a point of v's viewport into the window: surfacePoint's inverse.
+func (v *view) outOfView(p driver.Point) driver.Point {
+	for ; v != nil; v = v.parent {
+		p = v.outward(p)
+	}
+	return p
+}
+
+// drawnAway reports whether v is drawn elsewhere in its parent than its layout puts it: transformed, zoomed by the scroll view around it or on its way to its place.
+func (v *view) drawnAway() bool {
+	return v.parent != nil && v.parent.zoomScale() != 1 || frameOf(v).Origin != v.frame.Origin || v.pointerMatrix() != driver.Identity3D
+}
+
 // overlap returns what a and b share, empty for nothing.
 func overlap(a, b driver.Bounds) driver.Bounds {
 	x0, y0 := max(a.Origin.X, b.Origin.X), max(a.Origin.Y, b.Origin.Y)

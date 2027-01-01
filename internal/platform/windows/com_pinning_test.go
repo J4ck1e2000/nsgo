@@ -4,6 +4,7 @@ package windows
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 	"unsafe"
 	"weak"
@@ -408,5 +409,114 @@ func TestToastClassFactoryPinnedAcrossUnregisterAndGC(t *testing.T) {
 	churnAndGC()
 	if wp.Value() != nil {
 		t.Fatal("toastClassFactory remained reachable after final Release")
+	}
+}
+
+// TestCameraCardIsTheOnlyUIADialog checks, without a window, that the camera's card is the root's only child while it shows, over an alert too, holding its buttons, that the shutter is enabled once a frame showed, and that the card's providers are gone once it closes, with the alert or the views back.
+func TestCameraCardIsTheOnlyUIADialog(t *testing.T) {
+	origDisconnect := disconnectUIAProvider
+	disconnectUIAProvider = func(*uiaElement) {}
+	defer func() { disconnectUIAProvider = origDisconnect }()
+
+	w := &window{hwnd: 1, root: 1, language: "en"}
+	root := &view{id: 1, kind: driver.KindView, window: w, style: &driver.ViewStyle{Opacity: 1}, props: &driver.ViewProps{}}
+	under := &view{id: 2, kind: driver.KindView, window: w, style: &driver.ViewStyle{Opacity: 1}, parent: root, props: &driver.ViewProps{Role: driver.RoleButton, Label: "Under"}}
+	root.children = []*view{under}
+	w.views = []*view{nil, root, under}
+	top := func() *uiaElement {
+		t.Helper()
+		got := w.element(0, 0).children()
+		if len(got) != 1 {
+			t.Fatalf("the root holds %d elements, want 1", len(got))
+		}
+		return got[0]
+	}
+	if e := top(); e.id != 2 {
+		t.Fatalf("the root holds view %d, want 2", e.id)
+	}
+	cancel := scanCancelLabel("en")
+	for _, tc := range []struct {
+		sc    *shownScanner
+		alert *shownAlert
+		want  []string
+	}{
+		{&shownScanner{w: w, id: 1}, nil, []string{"Scan Code", cancel + " focused"}},
+		{&shownScanner{w: w, id: 2, photo: &driver.PickRequest{}, focus: scanShutterButton}, &shownAlert{config: driver.AlertConfig{ID: 2, Title: "Alert"}, labels: []string{"OK"}},
+			[]string{"Take Photo", cancel, "Take Photo focused disabled"}},
+	} {
+		w.scanner, w.alert = tc.sc, tc.alert
+		dialog := top()
+		if dialog.dialog == nil {
+			t.Fatal("the root holds a view while the camera shows, want its card alone")
+		}
+		var got []string
+		elements := append([]*uiaElement{dialog}, dialog.children()...)
+		read := func() {
+			got = nil
+			for _, e := range elements {
+				s := e.spec(nil)
+				text := s.name
+				if s.focused {
+					text += " focused"
+				}
+				if !s.enabled {
+					text += " disabled"
+				}
+				got = append(got, text)
+			}
+		}
+		if read(); !slices.Equal(got, tc.want) || !dialog.spec(nil).dialog {
+			t.Errorf("the camera's card reads %q, want %q in a dialog", got, tc.want)
+		}
+		if tc.sc.photo != nil {
+			tc.sc.framePix = make([]byte, 4)
+			tc.sc.showFrame()
+			if read(); got[2] != "Take Photo focused" {
+				t.Errorf("once a frame shows the shutter reads %q", got[2])
+			}
+		}
+		if !w.endScanner(tc.sc) {
+			t.Fatal("the camera had closed")
+		}
+		for _, e := range elements {
+			if _, ok := e.alive(); ok {
+				t.Errorf("%q is still there once the camera closed", got[e.part])
+			}
+		}
+		if e := top(); tc.alert == nil && e.id != 2 || tc.alert != nil && e.spec(nil).name != "Alert" {
+			t.Error("what was under the camera is not back")
+		}
+	}
+}
+
+// TestForgetUIADisconnectsAnAlert checks that a window closing with an alert disconnects the alert's providers, the dialog after what is in it, before the root, and that one a client still holds answers that its element is gone.
+func TestForgetUIADisconnectsAnAlert(t *testing.T) {
+	origDisconnect := disconnectUIAProvider
+	var disconnected []*uiaElement
+	disconnectUIAProvider = func(e *uiaElement) { disconnected = append(disconnected, e) }
+	defer func() { disconnectUIAProvider = origDisconnect }()
+
+	w := &window{hwnd: 1, alert: &shownAlert{config: driver.AlertConfig{ID: 1, Title: "Title", Message: "Message"}, labels: []string{"OK"}}}
+	root := w.element(0, 0)
+	dialog := root.children()[0]
+	inside := dialog.children()
+	if len(inside) != 2 {
+		t.Fatalf("the alert holds %d elements, want its message and its button", len(inside))
+	}
+	message, button := inside[0], inside[1]
+	uiaAddRef(&button.simple)
+	w.forgetUIA()
+	if want := []*uiaElement{button, message, dialog, root}; !slices.Equal(disconnected, want) {
+		t.Errorf("disconnected %v, want %v", disconnected, want)
+	}
+	var name variant
+	if hr := uiaGetPropertyValue(&button.simple, propName, &name); hr != uiaElementGone {
+		t.Errorf("the closed window's button answers %#x, want %#x", hr, uintptr(uiaElementGone))
+	}
+	if hr := uiaInvoke(&button.invoke); hr != uiaElementGone {
+		t.Errorf("Invoke on the closed window's button returns %#x, want %#x", hr, uintptr(uiaElementGone))
+	}
+	if refs := uiaRelease(&button.simple); refs != 0 {
+		t.Errorf("final Release = %d, want 0", refs)
 	}
 }

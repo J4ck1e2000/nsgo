@@ -93,11 +93,20 @@ func loadALSA() bool {
 	return alsa.ok
 }
 
-func (*window) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
+func (w *window) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
+	open := openALSAOutput
 	if c.Device != "" {
-		return openPulseAudioOutput(c)
+		open = openPulseAudioOutput
 	}
-	return openALSAOutput(c)
+	return pcmoutput.Open(pcmoutput.OpenWait, w.quitting(), func() (driver.AudioOutput, error) { return open(c) })
+}
+
+// quitting is closed once the window's app is to end.
+func (w *window) quitting() <-chan struct{} {
+	if eng := w.surfaceEngine(); eng != nil {
+		return eng.Stopping()
+	}
+	return nil
 }
 
 func openALSAOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {

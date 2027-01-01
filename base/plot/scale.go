@@ -216,16 +216,26 @@ func niceSteps(extent [2]float64, limit int) []niceStep {
 	const eps = 1e-9
 	least := (extent[1] - extent[0]) / float64(limit)
 	base := math.Pow(10, math.Floor(math.Log10(least)))
-	var out []niceStep
-	for k := range 4 {
-		for _, factor := range []float64{1, 2, 5} {
-			step := base * math.Pow(10, float64(k)) * factor
+	out := make([]niceStep, 0, 12)
+	pow := 1.0
+	for range 4 {
+		for _, factor := range [3]float64{1, 2, 5} {
+			step := base * pow * factor
 			l, h := int64(math.Floor(extent[0]/step+eps)), int64(math.Ceil(extent[1]/step-eps))
-			seen := slices.ContainsFunc(out, func(s niceStep) bool { return s.step == step })
-			if h-l >= 1 && int(h-l) <= limit && !seen {
-				out = append(out, niceStep{step, l, h})
+			if h-l >= 1 && int(h-l) <= limit {
+				seen := false
+				for _, s := range out {
+					if s.step == step {
+						seen = true
+						break
+					}
+				}
+				if !seen {
+					out = append(out, niceStep{step, l, h})
+				}
 			}
 		}
+		pow *= 10
 	}
 	return out
 }
@@ -380,22 +390,86 @@ func (m axisMap) tick(v float64) (float32, bool) {
 
 // ticks is where n rows go: by values on a linear scale, else by index.
 func (m axisMap) ticks(n int, values []float64) []float32 {
-	if m.kind == axisLinear && values != nil {
-		n = len(values)
-	}
-	out := make([]float32, n)
-	for i := range out {
-		v := float64(i)
-		if m.kind == axisLinear && values != nil {
-			v = values[i]
+	nan := float32(math.NaN())
+	switch m.kind {
+	case axisLinear:
+		if values != nil {
+			n = len(values)
 		}
-		at, ok := m.tick(v)
+		out := make([]float32, n)
+		lo, diff := m.linear.start, m.linear.diff
+		r0, rSpan := m.linear.rng[0], m.linear.rng[1]-m.linear.rng[0]
+		if values != nil {
+			if diff != 0 {
+				for i, v := range values {
+					if !isFinite(v) {
+						out[i] = nan
+					} else {
+						out[i] = r0 + float32((v-lo)/diff)*rSpan
+					}
+				}
+			} else {
+				mid := r0 + 0.5*rSpan
+				for i, v := range values {
+					if !isFinite(v) {
+						out[i] = nan
+					} else {
+						out[i] = mid
+					}
+				}
+			}
+			return out
+		}
+		if diff != 0 {
+			for i := range out {
+				out[i] = r0 + float32((float64(i)-lo)/diff)*rSpan
+			}
+		} else {
+			mid := r0 + 0.5*rSpan
+			for i := range out {
+				out[i] = mid
+			}
+		}
+		return out
+	case axisBand:
+		out := make([]float32, n)
+		first, ok := m.bands.center(0)
 		if !ok {
-			at = float32(math.NaN())
+			for i := range out {
+				out[i] = nan
+			}
+			return out
 		}
-		out[i] = at
+		step := m.bands.stepSize()
+		if m.bands.reverse {
+			step = -step
+		}
+		for i := range out {
+			out[i] = first + float32(i)*step
+		}
+		return out
+	default:
+		out := make([]float32, n)
+		switch m.len {
+		case 0:
+			for i := range out {
+				out[i] = nan
+			}
+		case 1:
+			mid := (m.rng[0] + m.rng[1]) / 2
+			for i := range out {
+				out[i] = mid
+			}
+		default:
+			r0 := m.rng[0]
+			span := m.rng[1] - r0
+			denom := float32(m.len - 1)
+			for i := range out {
+				out[i] = r0 + float32(i)*span/denom
+			}
+		}
+		return out
 	}
-	return out
 }
 
 // band reports the bands of a band scale.

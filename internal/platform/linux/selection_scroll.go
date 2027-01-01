@@ -35,9 +35,11 @@ func (w *window) setSelectionAutoScrollActive(v *view) {
 	old := s.active
 	s.active = v
 	if old != nil && !old.deleted && old.widget != 0 {
+		w.invalidateBlurCache(old)
 		gtkWidgetQueueDraw(old.widget)
 	}
 	if v != nil && !v.deleted && v.widget != 0 {
+		w.invalidateBlurCache(v)
 		gtkWidgetQueueDraw(v.widget)
 	}
 }
@@ -98,24 +100,29 @@ func (w *window) stepSelectionAutoScroll(now time.Time) bool {
 	}
 	w.setSelectionAutoScrollActive(v)
 	w.interruptScroll(v)
-	w.scrollTo(v, to)
+	if w.scrollTo(v, to) {
+		w.showBar(v)
+	}
 	// The pointer stayed put, but the text underneath it moved.
 	w.listSelection()
-	sl.Model.Drag(sl, s.point)
+	sl.Follow(s.point)
 	w.showSelection()
 	return true
 }
 
 func (w *window) selectionScrollTree() textselect.ScrollTree[*view] {
 	return textselect.ScrollTree[*view]{
-		Parent:        func(v *view) (*view, bool) { return v.parent, v.parent != nil },
-		Deleted:       func(v *view) bool { return v.deleted },
-		IsScroll:      func(v *view) bool { return v.kind == driver.KindScroll },
-		Style:         func(v *view) *driver.ViewStyle { return v.viewStyle() },
-		Config:        func(v *view) *driver.ScrollConfig { return v.scrollConfig() },
-		Offset:        func(v *view) driver.Point { return v.offset },
-		ClampOffset:   func(v *view, offset driver.Point) driver.Point { return v.clampOffset(offset, false) },
-		SurfaceBounds: w.surfaceBounds,
+		Root:        w.view(w.root),
+		Parent:      func(v *view) (*view, bool) { return v.parent, v.parent != nil },
+		Deleted:     func(v *view) bool { return v.deleted },
+		IsScroll:    func(v *view) bool { return v.kind == driver.KindScroll },
+		Style:       func(v *view) *driver.ViewStyle { return v.viewStyle() },
+		Config:      func(v *view) *driver.ScrollConfig { return v.scrollConfig() },
+		Offset:      func(v *view) driver.Point { return v.offset },
+		ClampOffset: func(v *view, offset driver.Point) driver.Point { return v.clampOffset(offset, false) },
+		Size:        func(v *view) driver.Size { return v.frame.Size },
+		Into:        (*view).surfacePoint,
+		Out:         (*view).outOfView,
 	}
 }
 
@@ -127,7 +134,7 @@ func (w *window) selectionScrollTarget(source *view, p driver.Point, dt time.Dur
 }
 
 // selectionScrollPort clips the viewport to the window and clipping ancestors.
-// Its coordinates match the surface-space text boxes used by listSelection.
+// Its coordinates are v's own, however the views around draw it.
 func (w *window) selectionScrollPort(v *view) (textselect.Port, bool) {
 	return w.selectionScrollTree().ScrollPort(v)
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/scrollbar"
 	"github.com/nsgo-dev/nsgo/internal/platform/textselect"
 )
 
@@ -128,7 +129,7 @@ func TestSelectionScrollNestedPort(t *testing.T) {
 	outer.children, inner.children, text.parent = []*view{inner}, []*view{text}, inner
 	w.views = append(w.views, inner)
 	port, ok := w.selectionScrollPort(inner)
-	if !ok || port != (textselect.Port{Left: 20, Top: 30, Right: 220, Bottom: 140}) {
+	if !ok || port != (textselect.Port{Top: 50, Right: 200, Bottom: 160}) {
 		t.Fatalf("clipped inner viewport = %v, %v", port, ok)
 	}
 	p := driver.Point{X: 100, Y: 31}
@@ -161,7 +162,7 @@ func TestSelectionScrollClippedPort(t *testing.T) {
 	sc.frame = driver.Bounds{Origin: driver.Point{X: -20, Y: -30}, Size: driver.Size{Width: 200, Height: 200}}
 	w.views = append(w.views, clip)
 	port, ok := w.selectionScrollPort(sc)
-	if !ok || port != (textselect.Port{Left: 24, Top: 44, Right: 176, Bottom: 136}) {
+	if !ok || port != (textselect.Port{Left: 24, Top: 34, Right: 176, Bottom: 126}) {
 		t.Fatalf("clipped padding box = %v, %v", port, ok)
 	}
 	if v, to := w.selectionScrollTarget(text, driver.Point{X: 100, Y: 45}, frameInterval); v != sc || to.Y >= sc.offset.Y {
@@ -197,10 +198,24 @@ func TestSelectionAutoScrollLifecycle(t *testing.T) {
 		if !w.showsBar(sc) {
 			t.Error("autoscroll did not mark scroll indicator visible")
 		}
-		// Moving back inside stops ticking and hides the active bar immediately.
+		// Moving back inside stops ticking; the bar stays for IndicatorHold,
+		// then fades out over IndicatorFade.
 		w.autoScrollSelection(driver.Point{X: 100, Y: 90})
-		if w.selectionAutoScroll.ticking || w.showsBar(sc) {
-			t.Fatalf("interior move left ticking=%v showsBar=%v", w.selectionAutoScroll.ticking, w.showsBar(sc))
+		if w.selectionAutoScroll.ticking {
+			t.Fatal("interior move kept ticking")
+		}
+		if !w.showsBar(sc) {
+			t.Fatal("interior move hid the bar before IndicatorHold elapsed")
+		}
+		base := time.Now()
+		sc.barShown = base
+		w.step(sc, base.Add(scrollbar.IndicatorHold+scrollbar.IndicatorFade/2), false)
+		if a := sc.barAlpha; a <= 0 || a >= 1 {
+			t.Fatalf("mid-fade barAlpha = %v, want between 0 and 1", a)
+		}
+		w.step(sc, base.Add(scrollbar.IndicatorHold+scrollbar.IndicatorFade), false)
+		if w.showsBar(sc) || sc.barTicking {
+			t.Fatalf("bar did not fade out: showsBar=%v ticking=%v", w.showsBar(sc), sc.barTicking)
 		}
 		if w.stepSelectionAutoScroll(t0.Add(32 * time.Millisecond)) {
 			t.Error("step kept running after interior stop")
@@ -266,8 +281,8 @@ func TestSelectionAutoScrollLifecycle(t *testing.T) {
 				if w.selectionAutoScroll != nil {
 					t.Errorf("%s left selectionAutoScroll active", stop)
 				}
-				if w.showsBar(sc) {
-					t.Errorf("%s left scroll bar active", stop)
+				if !w.showsBar(sc) {
+					t.Errorf("%s hid the scroll bar before IndicatorHold elapsed", stop)
 				}
 				if stop != "deleteSource" && stop != "close" && w.selecting != nil && w.selecting.Dragging {
 					t.Errorf("%s left selection dragging", stop)

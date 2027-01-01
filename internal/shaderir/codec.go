@@ -4,8 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"go/constant"
-	"go/token"
 	"math"
 )
 
@@ -71,6 +69,7 @@ func MarshalShader(s *CompiledShader) ([]byte, error) {
 		return nil, fmt.Errorf("shaderir: unknown shader kind %d", s.Kind)
 	}
 	var e irEncoder
+	e.buf = make([]byte, 0, 2048)
 	e.buf = append(e.buf, irMagic...)
 	e.u8(irVersion)
 	e.u8(uint8(s.Kind))
@@ -228,6 +227,7 @@ const (
 	constBool
 	constInt64
 	constUint64
+	// An integer past both of them. Only a WGSL loop stepping by more than 64 bits made one, which no longer compiles.
 	constBigInt
 	constFloat64
 )
@@ -267,11 +267,23 @@ func (e *irEncoder) bool(v bool) {
 }
 
 func (e *irEncoder) uvarint(v uint64) {
+	if v < 0x80 {
+		e.buf = append(e.buf, byte(v))
+		return
+	}
 	e.buf = binary.AppendUvarint(e.buf, v)
 }
 
 func (e *irEncoder) varint(v int64) {
-	e.buf = binary.AppendVarint(e.buf, v)
+	ux := uint64(v) << 1
+	if v < 0 {
+		ux = ^ux
+	}
+	if ux < 0x80 {
+		e.buf = append(e.buf, byte(ux))
+		return
+	}
+	e.buf = binary.AppendUvarint(e.buf, ux)
 }
 
 func (e *irEncoder) str(s string) {
@@ -286,20 +298,24 @@ func (e *irEncoder) strings(ss []string) {
 	}
 }
 
-func (e *irEncoder) typ(t Type) {
+func (e *irEncoder) typ(t *Type) {
+	if uint64(t.Main) < 0x80 && t.Length == 0 && len(t.Sub) == 0 && len(t.FieldNames) == 0 {
+		e.buf = append(e.buf, byte(t.Main), 0, 0, 0)
+		return
+	}
 	e.uvarint(uint64(t.Main))
 	e.varint(int64(t.Length))
 	e.uvarint(uint64(len(t.Sub)))
-	for _, sub := range t.Sub {
-		e.typ(sub)
+	for i := range t.Sub {
+		e.typ(&t.Sub[i])
 	}
 	e.strings(t.FieldNames)
 }
 
 func (e *irEncoder) types(ts []Type) {
 	e.uvarint(uint64(len(ts)))
-	for _, t := range ts {
-		e.typ(t)
+	for i := range ts {
+		e.typ(&ts[i])
 	}
 }
 
@@ -315,57 +331,52 @@ func (e *irEncoder) stageIOs(ios []StageIO) {
 
 func (e *irEncoder) bindings(bs []Binding) {
 	e.uvarint(uint64(len(bs)))
-	for _, b := range bs {
+	for i := range bs {
+		b := &bs[i]
 		e.uvarint(uint64(b.Group))
 		e.uvarint(uint64(b.Binding))
 		e.str(b.Name)
 		e.u8(uint8(b.Kind))
-		e.typ(b.Type)
+		e.typ(&b.Type)
 		e.u8(uint8(b.StorageFormat))
 		e.u8(uint8(b.StorageAccess))
 	}
 }
 
-func (e *irEncoder) constant(v constant.Value) error {
-	if v == nil || v.Kind() == constant.Unknown {
-		e.u8(constNone)
-		return nil
-	}
+func (e *irEncoder) constant(v Const) error {
 	switch v.Kind() {
-	case constant.Bool:
+	case ConstNone:
+		e.u8(constNone)
+	case ConstBool:
 		e.u8(constBool)
-		e.bool(constant.BoolVal(v))
-	case constant.Int:
-		if x, exact := constant.Int64Val(v); exact {
+		e.bool(v.Bool())
+	case ConstInt:
+		if x, exact := v.Int64(); exact {
 			e.u8(constInt64)
 			e.varint(x)
-		} else if u, exact := constant.Uint64Val(v); exact {
+		} else {
+			u, _ := v.Uint64()
 			e.u8(constUint64)
 			e.uvarint(u)
-		} else {
-			e.u8(constBigInt)
-			e.str(v.ExactString())
 		}
-	case constant.Float:
-		f, _ := constant.Float64Val(v)
+	case ConstFloat:
+		f := v.Float64()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return fmt.Errorf("shaderir: non-finite float constant %v", v)
 		}
 		e.u8(constFloat64)
 		e.buf = binary.LittleEndian.AppendUint64(e.buf, math.Float64bits(f))
-	default:
-		return fmt.Errorf("shaderir: unsupported constant kind %v", v.Kind())
 	}
 	return nil
 }
 
-func (e *irEncoder) expr(x Expr) error {
+func (e *irEncoder) expr(x *Expr) error {
 	e.u8(uint8(x.Type))
 	var flags uint64
 	if len(x.Exprs) > 0 {
 		flags |= exprHasExprs
 	}
-	if x.Const != nil && x.Const.Kind() != constant.Unknown {
+	if x.Const.Kind() != ConstNone {
 		flags |= exprHasConst
 	}
 	if x.BuiltinFunc != "" {
@@ -395,8 +406,8 @@ func (e *irEncoder) expr(x Expr) error {
 	e.uvarint(flags)
 	if flags&exprHasExprs != 0 {
 		e.uvarint(uint64(len(x.Exprs)))
-		for _, sub := range x.Exprs {
-			if err := e.expr(sub); err != nil {
+		for i := range x.Exprs {
+			if err := e.expr(&x.Exprs[i]); err != nil {
 				return err
 			}
 		}
@@ -420,15 +431,15 @@ func (e *irEncoder) expr(x Expr) error {
 		e.uvarint(uint64(x.Op))
 	}
 	if flags&exprHasStructType != 0 {
-		e.typ(*x.StructType)
+		e.typ(x.StructType)
 	}
 	if flags&exprHasCastType != 0 {
-		e.typ(*x.CastType)
+		e.typ(x.CastType)
 	}
 	return nil
 }
 
-func (e *irEncoder) stmt(s Stmt) error {
+func (e *irEncoder) stmt(s *Stmt) error {
 	e.u8(uint8(s.Type))
 	var flags uint8
 	if len(s.Exprs) > 0 {
@@ -437,7 +448,7 @@ func (e *irEncoder) stmt(s Stmt) error {
 	if len(s.Blocks) > 0 {
 		flags |= stmtHasBlocks
 	}
-	if s.Type == For || s.ForVarType.Main != None || s.ForVarIndex != 0 || s.ForInit != nil || s.ForEnd != nil || s.ForOp != 0 || s.ForDelta != nil {
+	if s.Type == For || s.ForVarType.Main != None || s.ForVarIndex != 0 || s.ForInit.Kind() != ConstNone || s.ForEnd.Kind() != ConstNone || s.ForOp != 0 || s.ForDelta.Kind() != ConstNone {
 		flags |= stmtHasFor
 	}
 	if s.InitIndex != 0 {
@@ -446,8 +457,8 @@ func (e *irEncoder) stmt(s Stmt) error {
 	e.u8(flags)
 	if flags&stmtHasExprs != 0 {
 		e.uvarint(uint64(len(s.Exprs)))
-		for _, x := range s.Exprs {
-			if err := e.expr(x); err != nil {
+		for i := range s.Exprs {
+			if err := e.expr(&s.Exprs[i]); err != nil {
 				return err
 			}
 		}
@@ -461,7 +472,7 @@ func (e *irEncoder) stmt(s Stmt) error {
 		}
 	}
 	if flags&stmtHasFor != 0 {
-		e.typ(s.ForVarType)
+		e.typ(&s.ForVarType)
 		e.varint(int64(s.ForVarIndex))
 		if err := e.constant(s.ForInit); err != nil {
 			return err
@@ -489,8 +500,8 @@ func (e *irEncoder) block(b *Block) error {
 	e.types(b.LocalVars)
 	e.varint(int64(b.LocalVarIndexOffset))
 	e.uvarint(uint64(len(b.Stmts)))
-	for _, s := range b.Stmts {
-		if err := e.stmt(s); err != nil {
+	for i := range b.Stmts {
+		if err := e.stmt(&b.Stmts[i]); err != nil {
 			return err
 		}
 	}
@@ -511,11 +522,12 @@ func (e *irEncoder) program(p *Program) error {
 	e.types(p.Varyings)
 
 	e.uvarint(uint64(len(p.Funcs)))
-	for _, fn := range p.Funcs {
+	for i := range p.Funcs {
+		fn := &p.Funcs[i]
 		e.varint(int64(fn.Index))
 		e.types(fn.InParams)
 		e.types(fn.OutParams)
-		e.typ(fn.Return)
+		e.typ(&fn.Return)
 		if err := e.block(fn.Block); err != nil {
 			return err
 		}
@@ -546,9 +558,94 @@ func (e *irEncoder) program(p *Program) error {
 }
 
 type irDecoder struct {
-	data    []byte
-	depth   int
-	version uint8
+	data         []byte
+	depth        int
+	version      uint8
+	exprSlab     []Expr
+	stmtSlab     []Stmt
+	typeSlab     []Type
+	blockSlab    []Block
+	blockPtrSlab []*Block
+	strSlab      []string
+}
+
+func (d *irDecoder) allocBlock() *Block {
+	if len(d.blockSlab) == 0 {
+		d.blockSlab = make([]Block, 16)
+	}
+	b := &d.blockSlab[0]
+	d.blockSlab = d.blockSlab[1:]
+	return b
+}
+
+func (d *irDecoder) allocBlockPtrs(n int) []*Block {
+	if n > 16 {
+		return make([]*Block, n)
+	}
+	if len(d.blockPtrSlab) < n {
+		d.blockPtrSlab = make([]*Block, 32)
+	}
+	s := d.blockPtrSlab[:n:n]
+	d.blockPtrSlab = d.blockPtrSlab[n:]
+	return s
+}
+
+func (d *irDecoder) allocStrings(n int) []string {
+	if n > 16 {
+		return make([]string, n)
+	}
+	if len(d.strSlab) < n {
+		d.strSlab = make([]string, 32)
+	}
+	s := d.strSlab[:n:n]
+	d.strSlab = d.strSlab[n:]
+	return s
+}
+
+func (d *irDecoder) allocTypePtr(t Type) *Type {
+	if len(d.typeSlab) == 0 {
+		d.typeSlab = make([]Type, 64)
+	}
+	p := &d.typeSlab[0]
+	d.typeSlab = d.typeSlab[1:]
+	*p = t
+	return p
+}
+
+func (d *irDecoder) allocExprs(n int) []Expr {
+	if n > 32 {
+		return make([]Expr, n)
+	}
+	if len(d.exprSlab) < n {
+		d.exprSlab = make([]Expr, 64)
+	}
+	s := d.exprSlab[:n:n]
+	d.exprSlab = d.exprSlab[n:]
+	return s
+}
+
+func (d *irDecoder) allocStmts(n int) []Stmt {
+	if n > 32 {
+		return make([]Stmt, n)
+	}
+	if len(d.stmtSlab) < n {
+		d.stmtSlab = make([]Stmt, 64)
+	}
+	s := d.stmtSlab[:n:n]
+	d.stmtSlab = d.stmtSlab[n:]
+	return s
+}
+
+func (d *irDecoder) allocTypes(n int) []Type {
+	if n > 32 {
+		return make([]Type, n)
+	}
+	if len(d.typeSlab) < n {
+		d.typeSlab = make([]Type, 64)
+	}
+	s := d.typeSlab[:n:n]
+	d.typeSlab = d.typeSlab[n:]
+	return s
 }
 
 func (d *irDecoder) u8() (uint8, error) {
@@ -561,10 +658,11 @@ func (d *irDecoder) u8() (uint8, error) {
 }
 
 func (d *irDecoder) bool() (bool, error) {
-	v, err := d.u8()
-	if err != nil {
-		return false, err
+	if len(d.data) < 1 {
+		return false, errors.New("shaderir: unexpected EOF")
 	}
+	v := d.data[0]
+	d.data = d.data[1:]
 	if v > 1 {
 		return false, fmt.Errorf("shaderir: invalid bool byte %d", v)
 	}
@@ -572,6 +670,11 @@ func (d *irDecoder) bool() (bool, error) {
 }
 
 func (d *irDecoder) uvarint() (uint64, error) {
+	if len(d.data) > 0 && d.data[0] < 0x80 {
+		v := uint64(d.data[0])
+		d.data = d.data[1:]
+		return v, nil
+	}
 	v, n := binary.Uvarint(d.data)
 	if n <= 0 {
 		return 0, errors.New("shaderir: invalid uvarint")
@@ -581,6 +684,15 @@ func (d *irDecoder) uvarint() (uint64, error) {
 }
 
 func (d *irDecoder) varint() (int64, error) {
+	if len(d.data) > 0 && d.data[0] < 0x80 {
+		ux := uint64(d.data[0])
+		d.data = d.data[1:]
+		x := int64(ux >> 1)
+		if ux&1 != 0 {
+			x = ^x
+		}
+		return x, nil
+	}
 	v, n := binary.Varint(d.data)
 	if n <= 0 {
 		return 0, errors.New("shaderir: invalid varint")
@@ -643,7 +755,7 @@ func (d *irDecoder) strings() ([]string, error) {
 	if n == 0 {
 		return nil, nil
 	}
-	out := make([]string, n)
+	out := d.allocStrings(n)
 	for i := range n {
 		s, err := d.str()
 		if err != nil {
@@ -665,26 +777,37 @@ func (d *irDecoder) pushDepth() error {
 func (d *irDecoder) popDepth() { d.depth-- }
 
 func (d *irDecoder) typ() (Type, error) {
+	if len(d.data) >= 4 && d.data[0] < 0x80 && d.data[1] == 0 && d.data[2] == 0 && d.data[3] == 0 {
+		bt := BasicType(d.data[0])
+		if bt != Array && bt != PtrFunction && bt != PtrPrivate {
+			d.data = d.data[4:]
+			return Type{Main: bt}, nil
+		}
+	}
 	if err := d.pushDepth(); err != nil {
 		return Type{}, err
 	}
-	defer d.popDepth()
 	main, err := d.uvarintInt()
 	if err != nil {
+		d.depth--
 		return Type{}, err
 	}
 	length, err := d.varintInt()
 	if err != nil {
+		d.depth--
 		return Type{}, err
 	}
 	sub, err := d.types()
 	if err != nil {
+		d.depth--
 		return Type{}, err
 	}
 	fields, err := d.strings()
 	if err != nil {
+		d.depth--
 		return Type{}, err
 	}
+	d.depth--
 	if BasicType(main) == Array && (len(sub) != 1 || length < 0) {
 		return Type{}, fmt.Errorf("shaderir: invalid array type (sub=%d, length=%d)", len(sub), length)
 	}
@@ -707,7 +830,7 @@ func (d *irDecoder) types() ([]Type, error) {
 	if n == 0 {
 		return nil, nil
 	}
-	out := make([]Type, n)
+	out := d.allocTypes(n)
 	for i := range n {
 		t, err := d.typ()
 		if err != nil {
@@ -811,72 +934,163 @@ func (d *irDecoder) bindings() ([]Binding, error) {
 	return out, nil
 }
 
-func (d *irDecoder) constant() (constant.Value, error) {
-	kind, err := d.u8()
-	if err != nil {
-		return nil, err
-	}
-	switch kind {
-	case constNone:
-		return nil, nil
-	case constBool:
-		b, err := d.bool()
-		if err != nil {
-			return nil, err
-		}
-		return constant.MakeBool(b), nil
-	case constInt64:
-		v, err := d.varint()
-		if err != nil {
-			return nil, err
-		}
-		return constant.MakeInt64(v), nil
-	case constUint64:
-		v, err := d.uvarint()
-		if err != nil {
-			return nil, err
-		}
-		return constant.MakeUint64(v), nil
-	case constBigInt:
-		s, err := d.str()
-		if err != nil {
-			return nil, err
-		}
-		v := constant.MakeFromLiteral(s, token.INT, 0)
-		if v.Kind() != constant.Int {
-			return nil, fmt.Errorf("shaderir: invalid big int constant %q", s)
-		}
-		return v, nil
-	case constFloat64:
-		if len(d.data) < 8 {
-			return nil, errors.New("shaderir: truncated float constant")
-		}
-		bits := binary.LittleEndian.Uint64(d.data[:8])
-		d.data = d.data[8:]
-		f := math.Float64frombits(bits)
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, errors.New("shaderir: non-finite float constant")
-		}
-		return constant.MakeFloat64(f), nil
+func internSwizzle(b []byte) string {
+	switch string(b) {
+	case "x":
+		return "x"
+	case "y":
+		return "y"
+	case "z":
+		return "z"
+	case "w":
+		return "w"
+	case "xy":
+		return "xy"
+	case "xz":
+		return "xz"
+	case "xw":
+		return "xw"
+	case "yx":
+		return "yx"
+	case "yz":
+		return "yz"
+	case "zx":
+		return "zx"
+	case "zy":
+		return "zy"
+	case "zw":
+		return "zw"
+	case "xyz":
+		return "xyz"
+	case "xyw":
+		return "xyw"
+	case "xyzw":
+		return "xyzw"
 	default:
-		return nil, fmt.Errorf("shaderir: unknown constant tag %d", kind)
+		return string(b)
 	}
 }
 
-func (d *irDecoder) expr() (Expr, error) {
-	if err := d.pushDepth(); err != nil {
-		return Expr{}, err
+func internBuiltinFunc(b []byte) BuiltinFunc {
+	switch string(b) {
+	case string(Vec2F):
+		return Vec2F
+	case string(Vec3F):
+		return Vec3F
+	case string(Vec4F):
+		return Vec4F
+	case string(FloatF):
+		return FloatF
+	case string(IntF):
+		return IntF
+	case string(UintF):
+		return UintF
+	case string(BoolF):
+		return BoolF
+	case string(Min):
+		return Min
+	case string(Max):
+		return Max
+	case string(Clamp):
+		return Clamp
+	case string(Mix):
+		return Mix
+	case string(Dot):
+		return Dot
+	case string(Cross):
+		return Cross
+	case string(Normalize):
+		return Normalize
+	case string(Length):
+		return Length
+	case string(Distance):
+		return Distance
+	case string(Abs):
+		return Abs
+	case string(Floor):
+		return Floor
+	case string(Ceil):
+		return Ceil
+	case string(Fract):
+		return Fract
+	case string(Sqrt):
+		return Sqrt
+	case string(Inversesqrt):
+		return Inversesqrt
+	case string(Pow):
+		return Pow
+	case string(Sin):
+		return Sin
+	case string(Cos):
+		return Cos
+	case string(Step):
+		return Step
+	case string(Smoothstep):
+		return Smoothstep
+	case string(TextureSample):
+		return TextureSample
+	case string(TextureSampleLevel):
+		return TextureSampleLevel
+	case string(TextureLoad):
+		return TextureLoad
+	case string(TexelAt):
+		return TexelAt
+	case string(ArrayLength):
+		return ArrayLength
+	default:
+		return BuiltinFunc(b)
 	}
-	defer d.popDepth()
+}
+
+func (d *irDecoder) constant() (Const, error) {
+	kind, err := d.u8()
+	if err != nil {
+		return Const{}, err
+	}
+	switch kind {
+	case constNone:
+		return Const{}, nil
+	case constBool:
+		b, err := d.bool()
+		return MakeBool(b), err
+	case constInt64:
+		v, err := d.varint()
+		return MakeInt64(v), err
+	case constUint64:
+		v, err := d.uvarint()
+		return MakeUint64(v), err
+	case constBigInt:
+		return Const{}, errors.New("shaderir: integer constant past 64 bits")
+	case constFloat64:
+		if len(d.data) < 8 {
+			return Const{}, errors.New("shaderir: truncated float constant")
+		}
+		f := math.Float64frombits(binary.LittleEndian.Uint64(d.data))
+		d.data = d.data[8:]
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return Const{}, errors.New("shaderir: non-finite float constant")
+		}
+		return MakeFloat64(f), nil
+	default:
+		return Const{}, fmt.Errorf("shaderir: unknown constant tag %d", kind)
+	}
+}
+
+func (d *irDecoder) exprInto(out *Expr) error {
+	if err := d.pushDepth(); err != nil {
+		return err
+	}
 	typ, err := d.u8()
 	if err != nil {
-		return Expr{}, err
+		d.depth--
+		return err
 	}
 	flags, err := d.uvarint()
 	if err != nil {
-		return Expr{}, err
+		d.depth--
+		return err
 	}
-	out := Expr{
+	*out = Expr{
 		Type:     ExprType(typ),
 		Unsigned: flags&exprUnsigned != 0,
 		Untyped:  flags&exprUntyped != 0,
@@ -884,189 +1098,222 @@ func (d *irDecoder) expr() (Expr, error) {
 	if flags&exprHasExprs != 0 {
 		n, err := d.count()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
-		out.Exprs = make([]Expr, n)
+		out.Exprs = d.allocExprs(n)
 		for i := range n {
-			sub, err := d.expr()
-			if err != nil {
-				return Expr{}, err
+			if err := d.exprInto(&out.Exprs[i]); err != nil {
+				d.depth--
+				return err
 			}
-			out.Exprs[i] = sub
 		}
 	}
 	if flags&exprHasConst != 0 {
 		c, err := d.constant()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
 		out.Const = c
 	}
 	if flags&exprHasBuiltin != 0 {
-		s, err := d.str()
+		n, err := d.count()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
-		out.BuiltinFunc = BuiltinFunc(s)
+		if n > 0 {
+			out.BuiltinFunc = internBuiltinFunc(d.data[:n])
+			d.data = d.data[n:]
+		}
 	}
 	if flags&exprHasSwizzle != 0 {
-		s, err := d.str()
+		n, err := d.count()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
+		}
+		if n > 0 {
+			out.Swizzling = internSwizzle(d.data[:n])
+			d.data = d.data[n:]
 		}
 		set, err := d.u8()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
-		out.Swizzling = s
 		out.SwizzlingSet = SwizzlingSet(set)
 	}
 	if flags&exprHasIndex != 0 {
 		idx, err := d.varintInt()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
 		out.Index = idx
 	}
 	if flags&exprHasOp != 0 {
 		op, err := d.uvarintInt()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
 		out.Op = Op(op)
 	}
 	if flags&exprHasStructType != 0 {
 		st, err := d.typ()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
-		out.StructType = &st
+		out.StructType = d.allocTypePtr(st)
 	}
 	if flags&exprHasCastType != 0 {
 		ct, err := d.typ()
 		if err != nil {
-			return Expr{}, err
+			d.depth--
+			return err
 		}
-		out.CastType = &ct
+		out.CastType = d.allocTypePtr(ct)
 	}
-	return out, nil
+	d.depth--
+	return nil
 }
 
-func (d *irDecoder) stmt() (Stmt, error) {
+func (d *irDecoder) stmtInto(out *Stmt) error {
 	if err := d.pushDepth(); err != nil {
-		return Stmt{}, err
+		return err
 	}
-	defer d.popDepth()
 	typ, err := d.u8()
 	if err != nil {
-		return Stmt{}, err
+		d.depth--
+		return err
 	}
 	flags, err := d.u8()
 	if err != nil {
-		return Stmt{}, err
+		d.depth--
+		return err
 	}
-	out := Stmt{Type: StmtType(typ)}
+	*out = Stmt{Type: StmtType(typ)}
 	if flags&stmtHasExprs != 0 {
 		n, err := d.count()
 		if err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
-		out.Exprs = make([]Expr, n)
+		out.Exprs = d.allocExprs(n)
 		for i := range n {
-			x, err := d.expr()
-			if err != nil {
-				return Stmt{}, err
+			if err := d.exprInto(&out.Exprs[i]); err != nil {
+				d.depth--
+				return err
 			}
-			out.Exprs[i] = x
 		}
 	}
 	if flags&stmtHasBlocks != 0 {
 		n, err := d.count()
 		if err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
-		out.Blocks = make([]*Block, n)
+		out.Blocks = d.allocBlockPtrs(n)
 		for i := range n {
 			b, err := d.block()
 			if err != nil {
-				return Stmt{}, err
+				d.depth--
+				return err
 			}
 			out.Blocks[i] = b
 		}
 	}
 	if flags&stmtHasFor != 0 {
 		if out.ForVarType, err = d.typ(); err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 		if out.ForVarIndex, err = d.varintInt(); err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 		if out.ForInit, err = d.constant(); err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 		if out.ForEnd, err = d.constant(); err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 		op, err := d.uvarintInt()
 		if err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 		out.ForOp = Op(op)
 		if out.ForDelta, err = d.constant(); err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 	}
 	if flags&stmtHasInitIndex != 0 {
 		if out.InitIndex, err = d.varintInt(); err != nil {
-			return Stmt{}, err
+			d.depth--
+			return err
 		}
 	}
-	return out, nil
+	d.depth--
+	return nil
 }
 
 func (d *irDecoder) block() (*Block, error) {
 	if err := d.pushDepth(); err != nil {
 		return nil, err
 	}
-	defer d.popDepth()
 	present, err := d.u8()
 	if err != nil {
+		d.depth--
 		return nil, err
 	}
 	if present == 0 {
+		d.depth--
 		return nil, nil
 	}
 	if present != 1 {
+		d.depth--
 		return nil, fmt.Errorf("shaderir: invalid block marker %d", present)
 	}
 	localVars, err := d.types()
 	if err != nil {
+		d.depth--
 		return nil, err
 	}
 	offset, err := d.varintInt()
 	if err != nil {
+		d.depth--
 		return nil, err
 	}
 	n, err := d.count()
 	if err != nil {
+		d.depth--
 		return nil, err
 	}
 	var stmts []Stmt
 	if n > 0 {
-		stmts = make([]Stmt, n)
+		stmts = d.allocStmts(n)
 		for i := range n {
-			s, err := d.stmt()
-			if err != nil {
+			if err := d.stmtInto(&stmts[i]); err != nil {
+				d.depth--
 				return nil, err
 			}
-			stmts[i] = s
 		}
 	}
-	return &Block{
+	d.depth--
+	blk := d.allocBlock()
+	*blk = Block{
 		LocalVars:           localVars,
 		LocalVarIndexOffset: offset,
 		Stmts:               stmts,
-	}, nil
+	}
+	return blk, nil
 }
 
 func (d *irDecoder) program() (*Program, error) {

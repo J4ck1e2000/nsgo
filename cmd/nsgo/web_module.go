@@ -37,6 +37,18 @@ var wasmEncodings = [...]wasmEncoding{
 	}},
 }
 
+// webBrotli is the Brotli writer of web.brotli_quality: nil for 0, which keeps wasmEncodings' own. The two qualities that search for the smallest file also get the largest window browsers accept, since a module's repeats lie further apart than the default 4 MiB one reaches.
+func webBrotli(quality int) func(io.Writer) io.WriteCloser {
+	if quality == 0 {
+		return nil
+	}
+	options := brotli.WriterOptions{Quality: quality}
+	if quality >= 10 {
+		options.LGWin = 24
+	}
+	return func(w io.Writer) io.WriteCloser { return brotli.NewWriterOptions(w, options) }
+}
+
 // wasmCopies names the client-decoded compressed module files written beside
 // the plain wasm for static hosts that do not negotiate Content-Encoding.
 type wasmCopies struct {
@@ -52,7 +64,7 @@ type wasmCopies struct {
 // Brotli and gzip run in parallel, streaming from path so large modules are
 // not held in memory.
 func writeWebWasmCopies(path, compress string) (wasmCopies, error) {
-	copies, err := precompressWebFiles([]string{path}, compress)
+	copies, err := precompressWebFiles([]string{path}, compress, 0)
 	if err != nil {
 		return wasmCopies{}, err
 	}
@@ -63,7 +75,8 @@ func writeWebWasmCopies(path, compress string) (wasmCopies, error) {
 // gzip (and any configured static .gzip/.brotli copy) using a bounded worker
 // pool where each (file, encoding) pair is an independent job. On error, all
 // workers finish and any files written by this call are removed cleanly.
-func precompressWebFiles(paths []string, compress string) ([]wasmCopies, error) {
+// brotliQuality is web.brotli_quality.
+func precompressWebFiles(paths []string, compress string, brotliQuality int) ([]wasmCopies, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -88,6 +101,9 @@ func precompressWebFiles(paths []string, compress string) ([]wasmCopies, error) 
 	jobs := make([]compressJob, 0, len(paths)*len(wasmEncodings))
 	for i, path := range paths {
 		for j, encoding := range wasmEncodings {
+			if write := webBrotli(brotliQuality); encoding.name == "br" && write != nil {
+				encoding.compress = write
+			}
 			static := ""
 			switch {
 			case encoding.name == "gzip" && (compress == "" || compress == "gzip"):

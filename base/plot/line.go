@@ -45,24 +45,65 @@ func controls(points []core.Point, i int) (x1, y1, x2, y2 float32) {
 // first, as curve connects them.
 func trace(d *core.Drawing, points []core.Point, curve Curve) {
 	n := len(points)
-	f := func(p core.Point) (float32, float32) { return float32(p.X), float32(p.Y) }
 	switch curve {
 	case CurveLinear:
 		for _, q := range points[1:] {
-			d.LineTo(f(q))
+			d.LineTo(float32(q.X), float32(q.Y))
 		}
 	case CurveStepAfter:
 		for i := 1; i < n; i++ {
 			d.LineTo(float32(points[i].X), float32(points[i-1].Y))
-			d.LineTo(f(points[i]))
+			d.LineTo(float32(points[i].X), float32(points[i].Y))
 		}
 	default:
 		// Each segment a cubic through its neighbours' tangents, the ends
 		// their own neighbours.
 		for i := range n - 1 {
 			x1, y1, x2, y2 := controls(points, i)
-			x, y := f(points[i+1])
-			d.CubicTo(x1, y1, x2, y2, x, y)
+			q := points[i+1]
+			d.CubicTo(x1, y1, x2, y2, float32(q.X), float32(q.Y))
+		}
+	}
+}
+
+func tracePath(p *core.Path, points []core.Point, curve Curve) {
+	n := len(points)
+	switch curve {
+	case CurveLinear:
+		for _, q := range points[1:] {
+			p.LineTo(float32(q.X), float32(q.Y))
+		}
+	case CurveStepAfter:
+		for i := 1; i < n; i++ {
+			p.LineTo(float32(points[i].X), float32(points[i-1].Y))
+			p.LineTo(float32(points[i].X), float32(points[i].Y))
+		}
+	default:
+		for i := range n - 1 {
+			x1, y1, x2, y2 := controls(points, i)
+			q := points[i+1]
+			p.CubicTo(x1, y1, x2, y2, float32(q.X), float32(q.Y))
+		}
+	}
+}
+
+func traceBackPath(p *core.Path, points []core.Point, curve Curve) {
+	n := len(points)
+	switch curve {
+	case CurveLinear:
+		for i := n - 2; i >= 0; i-- {
+			p.LineTo(float32(points[i].X), float32(points[i].Y))
+		}
+	case CurveStepAfter:
+		for i := n - 1; i > 0; i-- {
+			p.LineTo(float32(points[i].X), float32(points[i-1].Y))
+			p.LineTo(float32(points[i-1].X), float32(points[i-1].Y))
+		}
+	default:
+		for i := n - 2; i >= 0; i-- {
+			x1, y1, x2, y2 := controls(points, i)
+			q := points[i]
+			p.CubicTo(x2, y2, x1, y1, float32(q.X), float32(q.Y))
 		}
 	}
 }
@@ -235,6 +276,54 @@ func (e edge) start() core.Point { return e.points[0] }
 
 func (e edge) end() core.Point { return e.points[len(e.points)-1] }
 
+func (e edge) opCount() int {
+	if e.reduced != nil {
+		return len(e.reduced.segs)
+	}
+	n := len(e.points)
+	if n <= 1 {
+		return 0
+	}
+	if e.curve == CurveStepAfter {
+		return (n - 1) * 2
+	}
+	return n - 1
+}
+
+func (e edge) tracePath(p *core.Path) {
+	if e.reduced == nil {
+		tracePath(p, e.points, e.curve)
+		return
+	}
+	for _, s := range e.reduced.segs {
+		if s.cubic {
+			p.CubicTo(float32(s.c1.X), float32(s.c1.Y), float32(s.c2.X), float32(s.c2.Y), float32(s.to.X), float32(s.to.Y))
+		} else {
+			p.LineTo(float32(s.to.X), float32(s.to.Y))
+		}
+	}
+}
+
+func (e edge) traceBackPath(p *core.Path) {
+	if e.reduced == nil {
+		traceBackPath(p, e.points, e.curve)
+		return
+	}
+	segs := e.reduced.segs
+	for i, s := range slices.Backward(segs) {
+
+		from := e.points[0]
+		if i > 0 {
+			from = segs[i-1].to
+		}
+		if s.cubic {
+			p.CubicTo(float32(s.c2.X), float32(s.c2.Y), float32(s.c1.X), float32(s.c1.Y), float32(from.X), float32(from.Y))
+		} else {
+			p.LineTo(float32(from.X), float32(from.Y))
+		}
+	}
+}
+
 func (e edge) trace(d *core.Drawing) {
 	if e.reduced == nil {
 		trace(d, e.points, e.curve)
@@ -295,8 +384,8 @@ func reducePoints(points, lows []core.Point, columns float32) []keptPoint {
 	if n < 3 || math.IsNaN(float64(columns)) || math.IsInf(float64(columns), 0) || columns <= 0 {
 		return nil
 	}
-	col := func(q core.Point) float64 { return math.Floor(float64(q.X) * float64(columns)) }
-	span := math.Abs(col(points[n-1])-col(points[0])) + 1
+	cols := float64(columns)
+	span := math.Abs(math.Floor(float64(points[n-1].X)*cols)-math.Floor(float64(points[0].X)*cols)) + 1
 	capPerCol := 4
 	if len(lows) > 0 {
 		capPerCol = 6
@@ -305,12 +394,14 @@ func reducePoints(points, lows []core.Point, columns float32) []keptPoint {
 		return nil
 	}
 	rising := points[n-1].X >= points[0].X
-	for i := 1; i < n; i++ {
-		if rising {
+	if rising {
+		for i := 1; i < n; i++ {
 			if points[i].X < points[i-1].X {
 				return nil
 			}
-		} else {
+		}
+	} else {
+		for i := 1; i < n; i++ {
 			if points[i].X > points[i-1].X {
 				return nil
 			}
@@ -318,10 +409,11 @@ func reducePoints(points, lows []core.Point, columns float32) []keptPoint {
 	}
 	est := min(int(span)*capPerCol, n)
 	kept := make([]keptPoint, 0, est)
+	hasLows := len(lows) == n
 	for start := 0; start < n; {
-		at := col(points[start])
+		at := math.Floor(float64(points[start].X) * cols)
 		end := start
-		for end+1 < n && col(points[end+1]) == at {
+		for end+1 < n && math.Floor(float64(points[end+1].X)*cols) == at {
 			end++
 		}
 		if end-start < capPerCol {
@@ -334,24 +426,27 @@ func reducePoints(points, lows []core.Point, columns float32) []keptPoint {
 		var picksBuf [6]int
 		picks := picksBuf[:2]
 		picks[0], picks[1] = start, end
-		addExtremes := func(ys []core.Point) {
-			if len(ys) == 0 {
-				return
+		lo, hi := start, start
+		for i := start + 1; i <= end; i++ {
+			if points[i].Y < points[lo].Y {
+				lo = i
 			}
-			lo, hi := start, start
-			for i := start + 1; i <= end; i++ {
-				if ys[i].Y < ys[lo].Y {
-					lo = i
-				}
-				if ys[i].Y > ys[hi].Y {
-					hi = i
-				}
+			if points[i].Y > points[hi].Y {
+				hi = i
 			}
-			picks = append(picks, lo, hi)
 		}
-		addExtremes(points)
-		if len(lows) == n {
-			addExtremes(lows)
+		picks = append(picks, lo, hi)
+		if hasLows {
+			llo, lhi := start, start
+			for i := start + 1; i <= end; i++ {
+				if lows[i].Y < lows[llo].Y {
+					llo = i
+				}
+				if lows[i].Y > lows[lhi].Y {
+					lhi = i
+				}
+			}
+			picks = append(picks, llo, lhi)
 		}
 		slices.Sort(picks)
 		last := -1
@@ -370,7 +465,11 @@ func reducePoints(points, lows []core.Point, columns float32) []keptPoint {
 }
 
 func buildReduced(points []core.Point, kept []keptPoint, curve Curve) *reducedEdge {
-	segs := make([]seg, 0, len(kept)*2)
+	capSegs := max(len(kept)-1, 0)
+	if curve == CurveStepAfter {
+		capSegs *= 2
+	}
+	segs := make([]seg, 0, capSegs)
 	n := len(points)
 	for i := 1; i < len(kept); i++ {
 		a, b, joined := kept[i-1].index, kept[i].index, kept[i].joined
@@ -475,6 +574,7 @@ func (l Line) Render(cx *core.Scope) core.Node {
 		}
 		return bleedPast(max(reach(e.top, l.Curve, height), reach(e.wasTop, l.Curve, height)), height)
 	}
+	var strokePath core.Path
 	children := []core.Node{markCanvas(plot, bleed, part{}, func(d *core.Drawing, plot *plotState, b float32) {
 		d.StrokeFromView(paintOf(seriesColor(plot, l.Color), core.PaintCurrentColor)).LineWidthFromView().LineDashFromView()
 		if plot == nil {
@@ -486,6 +586,14 @@ func (l Line) Render(cx *core.Scope) core.Node {
 		}
 		t := series.progress(e)
 		plot.clip(d, b)
+		if t == nil && !plot.xTween.moving.Get() && !plot.yTweenOf(l.Scale).moving.Get() {
+			top := edges.Get().top
+			start := top.start()
+			strokePath.Reset().Grow(top.opCount()+1).MoveTo(float32(start.X), float32(start.Y))
+			top.tracePath(&strokePath)
+			d.StrokePath(&strokePath)
+			return
+		}
 		d.BeginPath()
 		if t == nil {
 			top := edges.Get().top

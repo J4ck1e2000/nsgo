@@ -32,6 +32,12 @@ func TestPointerHitsFollowCurrentTransforms(t *testing.T) {
 	if math.Abs(float64(p.X-10)) > .001 || math.Abs(float64(p.Y-10)) > .001 {
 		t.Errorf("local = %+v, want (10,10)", p)
 	}
+	if back := child.outOfView(p); math.Abs(float64(back.X-at.X)) > .001 || math.Abs(float64(back.Y-at.Y)) > .001 {
+		t.Errorf("back in the window = %+v, want %+v", back, at)
+	}
+	if !child.drawnAway() || !parent.drawnAway() || root.drawnAway() {
+		t.Errorf("drawn away: child %v, parent %v, root %v", child.drawnAway(), parent.drawnAway(), root.drawnAway())
+	}
 	under, _ := viewsAt(root, at, match, nil)
 	if len(under) != 1 || under[0] != child {
 		t.Errorf("hover/wheel path = %v, want child", under)

@@ -492,6 +492,10 @@ func TestMirrorRelativeToPlaceholders(t *testing.T) {
 	want(image.Pt(8, 3))
 	x.feed("scrolled", "\x1b[6;1H\r\n")
 	want(image.Pt(8, 2))
+	// Starting over reads the scrollback too.
+	x.m.Reset()
+	x.frame("started over")
+	want(image.Pt(8, 2))
 	x.feed("erased", "\x1b[2J")
 	want()
 }

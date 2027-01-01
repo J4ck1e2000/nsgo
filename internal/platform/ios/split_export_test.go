@@ -20,6 +20,12 @@ type SplitState struct {
 	// Adopted: each column's box shows in the controller that shows the
 	// column (a column of the expanded split, a page of the collapsed).
 	Adopted bool
+	// Joined: the stack of each column that has one is a child of the
+	// controller that shows the column.
+	Joined bool
+	// Loop names the controllers of a parent chain that leads back to
+	// itself, in which UIKit recurses until the stack overflows.
+	Loop string
 	// Widths are the controller's minimum, preferred and maximum primary
 	// and supplementary column widths.
 	Primary, Supplementary [3]float64
@@ -58,11 +64,26 @@ func Split() SplitState {
 		st.Collapsed = objc.Send[bool](c, sel("isCollapsed"))
 		st.DisplayMode = objc.Send[int](c, sel("displayMode"))
 		st.Pages = int(objc.Send[uint](sp.compactNav.Send(sel("viewControllers")), sel("count")))
-		st.Adopted = true
+		st.Adopted, st.Joined = true, true
+		describe := func(c objc.ID) string { return apple.GoString(c.Send(sel("description"))) }
+		loops := func(c objc.ID) {
+			for _, in := range parentLoop(c, func(c objc.ID) objc.ID { return c.Send(sel("parentViewController")) }) {
+				st.Loop += describe(in) + " "
+			}
+		}
+		loops(c)
 		for _, at := range sp.columnsShown() {
 			v := sp.s.viewOf(sp.boxes[at])
 			if v == nil || v.native.Send(selSuperview) != sp.containers[sp.host(at)] {
 				st.Adopted = false
+			}
+			loops(sp.host(at))
+			if top := sp.topScreen(at); top != nil && top.bar != nil && top.bar.stack != nil {
+				nav := top.bar.stack.nav
+				loops(nav)
+				if nav.Send(sel("parentViewController")) != sp.host(at) {
+					st.Joined = false
+				}
 			}
 		}
 		for i, name := range []string{"minimum%sColumnWidth", "preferred%sColumnWidth", "maximum%sColumnWidth"} {

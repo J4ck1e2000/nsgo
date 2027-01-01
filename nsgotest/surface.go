@@ -158,6 +158,8 @@ func (a *App) openSurface(config SurfaceConfig, t *core.Tree, main bool) *Surfac
 			size:  driver.Size{Width: config.Width, Height: config.Height},
 			views: map[driver.NodeID]*View{}, edits: map[driver.NodeID]uint32{},
 			ImageCacheLimit: a.ImageCacheLimit,
+			gpuFeatures:     a.gpuFeatures, gpuLimits: a.gpuLimits,
+			inlineComposition: a.inlineComposition,
 		}
 		model.anim = driver.NewAnimator(func(ev driver.Event) { a.postTo(t, ev) })
 	}
@@ -216,6 +218,19 @@ func (a *App) surfaceWork() bool {
 	}
 	for _, s := range a.surfaceModels {
 		if s.model != a && needsFrame(s.model) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyTree reports whether is holds for the tree of any modeled headless surface.
+func (a *App) anyTree(is func(*core.Tree) bool) bool {
+	if is(a.tree) {
+		return true
+	}
+	for _, s := range a.surfaceModels {
+		if s.model != a && is(s.model.tree) {
 			return true
 		}
 	}

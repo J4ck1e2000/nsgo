@@ -1,10 +1,10 @@
 // Package textselect is what the Windows and Linux backends share of a
 // selection across the texts of an area (driver.SelectionModel): the
-// texts as the model reads them, hit-tested through their layouts.
+// texts as the model reads them, hit-tested through their layouts. macOS,
+// whose texts AppKit places, shares its Plane and ScrollTree.
 package textselect
 
 import (
-	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -12,8 +12,8 @@ import (
 )
 
 // Text is one text of an area: its node, its content as ItemText gave it,
-// its content box in the coordinates the selection is driven in, and its
-// layout.
+// its content box where the layout puts it in the window, its layout, and
+// the plane it is drawn in, nil where its box is.
 type Text struct {
 	ID        driver.NodeID
 	Content   string
@@ -21,6 +21,7 @@ type Text struct {
 	Box       driver.Bounds
 	Layout    driver.TextHitTester
 	Continues bool
+	Plane     *Plane
 }
 
 // Selection is the selection of one area: the model over the area's
@@ -49,16 +50,17 @@ type Selection struct {
 // and still press it rather than select.
 const PressSlop = 10
 
-// Press starts the selection's drag at p, on a press target if onPress.
+// Press starts the selection's drag at p, a point of the window, on a
+// press target if onPress.
 // When the press itself selects text (a double or triple click, or a
 // Shift-click extending a selection), the selection takes the press rather
 // than the target.
 func (s *Selection) Press(p driver.Point, clicks int, extend, onPress bool) {
-	s.Model.Press(s, p, clicks, extend)
+	s.Model.Press(s, s.at(p), clicks, extend)
 	s.Dragging, s.OnPress, s.pressedAt = true, onPress && s.Model.IsEmpty(), p
 }
 
-// Drag reports whether a drag to p selects. A drag from a press target
+// Drag reports whether a drag to p, a point of the window, selects. A drag from a press target
 // selects once it passes PressSlop; endsPress reports that moment, when
 // the target's press is no press.
 func (s *Selection) Drag(p driver.Point) (selects, endsPress bool) {
@@ -66,12 +68,13 @@ func (s *Selection) Drag(p driver.Point) (selects, endsPress bool) {
 		return false, false
 	}
 	if s.OnPress {
-		if math.Hypot(float64(p.X-s.pressedAt.X), float64(p.Y-s.pressedAt.Y)) <= PressSlop {
+		dx, dy := float64(p.X-s.pressedAt.X), float64(p.Y-s.pressedAt.Y)
+		if dx*dx+dy*dy <= PressSlop*PressSlop {
 			return false, false
 		}
 		s.OnPress, endsPress = false, true
 	}
-	s.Model.Drag(s, p)
+	s.Follow(p)
 	return true, endsPress
 }
 
@@ -86,8 +89,8 @@ func (s *Selection) Release() bool {
 // LinkText reports whether a text with spans takes presses for its
 // links, which still let a press select.
 func LinkText(spans []driver.TextSpan) bool {
-	for _, sp := range spans {
-		if sp.Link && !sp.Hidden {
+	for i := range spans {
+		if spans[i].LinkOnly() && !spans[i].Hidden {
 			return true
 		}
 	}
@@ -158,8 +161,9 @@ func (s *Selection) RangeRects(i, start, end int, out []driver.Bounds) []driver.
 
 // Ranges returns what each text, by its ID, has selected.
 func (s *Selection) Ranges() map[driver.NodeID]driver.SelectionRange {
-	out := map[driver.NodeID]driver.SelectionRange{}
-	for _, r := range s.Model.Ranges(s) {
+	ranges := s.Model.Ranges(s)
+	out := make(map[driver.NodeID]driver.SelectionRange, len(ranges))
+	for _, r := range ranges {
 		out[s.Texts[r.Text].ID] = r
 	}
 	return out

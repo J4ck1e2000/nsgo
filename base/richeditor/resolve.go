@@ -12,6 +12,7 @@ type ResolvedPos struct {
 	Depth        int
 	ParentOffset int
 	path         []resolvedStep
+	pathBuf      [4]resolvedStep
 }
 
 type resolvedStep struct {
@@ -25,7 +26,8 @@ func (n *Node) Resolve(pos int) *ResolvedPos {
 	if pos < 0 || pos > n.Content.Size {
 		panic(fmt.Sprintf("richeditor: position %d out of range", pos))
 	}
-	var path []resolvedStep
+	r := &ResolvedPos{Pos: pos}
+	path := r.pathBuf[:0]
 	start, parentOffset := 0, pos
 	for node := n; ; {
 		index, offset := node.Content.findIndex(parentOffset, false)
@@ -41,7 +43,10 @@ func (n *Node) Resolve(pos int) *ResolvedPos {
 		parentOffset = rem - 1
 		start += offset + 1
 	}
-	return &ResolvedPos{Pos: pos, Depth: len(path) - 1, ParentOffset: parentOffset, path: path}
+	r.Depth = len(path) - 1
+	r.ParentOffset = parentOffset
+	r.path = path
+	return r
 }
 
 func (r *ResolvedPos) resolveDepth(d int) int {

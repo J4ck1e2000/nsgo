@@ -16,7 +16,7 @@ const (
 	AutoScrollMaxDelta = 50 * time.Millisecond
 )
 
-// Port is a visible scroll viewport rectangle in surface points.
+// Port is the visible part of a scroll viewport, in the points of its scroll view.
 type Port struct {
 	Left, Top, Right, Bottom driver.Points
 }
@@ -35,60 +35,66 @@ func (r Port) Intersect(o Port) Port {
 }
 
 // ScrollTree adapts a desktop backend's view tree for selection edge
-// autoscrolling. SurfaceBounds must return coordinates in the same surface
-// space as the text boxes passed to Selection.
+// autoscrolling. Into maps a point of the window into a view as it is drawn,
+// to infinity where it shows no point of it, and Out maps back.
 type ScrollTree[V comparable] struct {
-	Parent        func(V) (V, bool)
-	Deleted       func(V) bool
-	IsScroll      func(V) bool
-	Style         func(V) *driver.ViewStyle
-	Config        func(V) *driver.ScrollConfig
-	Offset        func(V) driver.Point
-	ClampOffset   func(V, driver.Point) driver.Point
-	SurfaceBounds func(V) (driver.Bounds, bool)
+	Root        V
+	Parent      func(V) (V, bool)
+	Deleted     func(V) bool
+	IsScroll    func(V) bool
+	Style       func(V) *driver.ViewStyle
+	Config      func(V) *driver.ScrollConfig
+	Offset      func(V) driver.Point
+	ClampOffset func(V, driver.Point) driver.Point
+	Size        func(V) driver.Size
+	Into, Out   func(V, driver.Point) driver.Point
+	// Speed is how fast a drag at at scrolls a visible viewport of length, both
+	// along one axis, in points per second: negative back, 0 not at all. Nil is
+	// EdgeSpeed.
+	Speed func(at, length float32) float32
 }
 
 // ScrollPort clips scroll view v's viewport to the root window and any
-// clipping or scrollable ancestors, in surface coordinates.
+// clipping or scrollable ancestors, in v's own points.
 func (t ScrollTree[V]) ScrollPort(v V) (Port, bool) {
 	var zero V
 	if v == zero {
 		return Port{}, false
 	}
-	b, attached := t.SurfaceBounds(v)
-	if !attached {
-		return Port{}, false
-	}
-	r := Port{
-		Left:   b.Origin.X,
-		Top:    b.Origin.Y,
-		Right:  b.Origin.X + b.Size.Width,
-		Bottom: b.Origin.Y + b.Size.Height,
-	}
+	size := t.Size(v)
+	r := Port{Right: size.Width, Bottom: size.Height}
 	for a, ok := v, true; ok; a, ok = t.Parent(a) {
 		st := t.Style(a)
 		if t.Deleted(a) || st.Hidden {
 			return Port{}, false
 		}
 		_, hasParent := t.Parent(a)
+		if !hasParent && a != t.Root {
+			return Port{}, false
+		}
 		if a != v && hasParent && !t.IsScroll(a) && !st.Clip {
 			continue
 		}
-		ab, _ := t.SurfaceBounds(a)
-		x, y, width, height, _ := st.ClipBox(ab.Size)
-		left, top := ab.Origin.X+driver.Points(x), ab.Origin.Y+driver.Points(y)
+		x, y, width, height, _ := st.ClipBox(t.Size(a))
+		clip, ok := driver.Bounds{Origin: driver.Point{X: driver.Points(x), Y: driver.Points(y)}, Size: driver.Size{Width: driver.Points(width), Height: driver.Points(height)}}, true
+		if a != v {
+			clip, ok = mapBounds(clip, func(p driver.Point) driver.Point { return t.Into(v, t.Out(a, p)) })
+		}
+		if !ok {
+			return Port{}, false
+		}
 		r = r.Intersect(Port{
-			Left:   left,
-			Top:    top,
-			Right:  left + driver.Points(width),
-			Bottom: top + driver.Points(height),
+			Left:   clip.Origin.X,
+			Top:    clip.Origin.Y,
+			Right:  clip.Origin.X + clip.Size.Width,
+			Bottom: clip.Origin.Y + clip.Size.Height,
 		})
 	}
 	return r, !r.Empty()
 }
 
 // ScrollTarget chooses the innermost scrollable ancestor of source that can
-// move toward p during dt. A clipped inner view uses its visible port, and an
+// move toward p, a point of the window, during dt. A clipped inner view uses its visible port, and an
 // exhausted one leaves an outer scroll view a chance to move at its own edge.
 // It returns the zero value of V when no scroll view should move.
 func (t ScrollTree[V]) ScrollTarget(source V, p driver.Point, dt time.Duration) (V, driver.Point) {
@@ -97,6 +103,10 @@ func (t ScrollTree[V]) ScrollTarget(source V, p driver.Point, dt time.Duration) 
 		return zero, driver.Point{}
 	}
 	seconds := float32(dt.Seconds())
+	speed := t.Speed
+	if speed == nil {
+		speed = EdgeSpeed
+	}
 	for v, ok := source, true; ok; v, ok = t.Parent(v) {
 		if t.Deleted(v) || t.Style(v).Hidden {
 			return zero, driver.Point{}
@@ -112,13 +122,17 @@ func (t ScrollTree[V]) ScrollTarget(source V, p driver.Point, dt time.Duration) 
 		if !visible {
 			continue
 		}
+		at := t.Into(v, p)
+		if !finite(at) {
+			continue
+		}
 		offset := t.Offset(v)
 		to := offset
 		if cfg.Horizontal || cfg.Zooms() {
-			to.X += driver.Points(EdgeSpeed(float32(p.X-port.Left), float32(port.Right-port.Left)) * seconds)
+			to.X += driver.Points(speed(float32(at.X-port.Left), float32(port.Right-port.Left)) * seconds)
 		}
 		if !cfg.Horizontal || cfg.Zooms() {
-			to.Y += driver.Points(EdgeSpeed(float32(p.Y-port.Top), float32(port.Bottom-port.Top)) * seconds)
+			to.Y += driver.Points(speed(float32(at.Y-port.Top), float32(port.Bottom-port.Top)) * seconds)
 		}
 		if to == offset {
 			continue

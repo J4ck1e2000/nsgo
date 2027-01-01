@@ -18,6 +18,14 @@ type HeaderPlace struct {
 	Around []string
 }
 
+// platterGlass is the class of the capsule on iOS 26, which later versions draw in a glass interaction view.
+const platterGlass = "_UINavigationBarPlatterGlassView"
+
+// CutsHeaderViews reports whether the bar's glass takes only the presses in the 36 points it leaves an item, as on iOS 26 (#6846).
+func CutsHeaderViews() bool {
+	return apple.OSVersion().Major == 26
+}
+
 // HeaderPlaces returns where the bar has the shown screen's Left and Right views.
 func HeaderPlaces() (left, right HeaderPlace) {
 	onMainSync(func() {
@@ -44,7 +52,7 @@ func (st *navStack) headerPlace(h *view) (p HeaderPlace) {
 	for n := h.headerWrap.Send(selSuperview); n != 0 && n != st.bar; n = n.Send(selSuperview) {
 		name := apple.GoString(n.Send(sel("class")).Send(sel("description")))
 		p.Around = append(p.Around, name)
-		if p.Glass.Size.Height == 0 && strings.HasSuffix(name, "GlassInteractionView") {
+		if p.Glass.Size.Height == 0 && (strings.HasSuffix(name, "GlassInteractionView") || name == platterGlass) {
 			p.Glass = window(n)
 		}
 	}

@@ -54,13 +54,21 @@ func NewHistory(cx *core.Scope, commits func() []Commit, selection *base.Selecti
 func (h *History) lay() shown {
 	commits := h.commits()
 	folded := Fold(commits, h.collapsed.Get())
+	if len(folded) == 0 {
+		rows := Layout(commits)
+		items := make([]Item, len(rows))
+		for i, row := range rows {
+			items[i] = Item{Index: i, Hash: commits[i].Hash, Row: row, Merge: len(commits[i].Parents) > 1}
+		}
+		return shown{items, folded}
+	}
 	indexes := make([]int, 0, len(commits)-len(folded))
 	list := make([]Commit, 0, len(commits)-len(folded))
 	for i, commit := range commits {
 		if folded[commit.Hash] != "" {
 			continue
 		}
-		if len(folded) > 0 && len(commit.Parents) > 0 {
+		if len(commit.Parents) > 0 {
 			allShown := true
 			for _, parent := range commit.Parents {
 				if folded[parent] != "" {

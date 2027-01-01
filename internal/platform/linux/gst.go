@@ -5,6 +5,7 @@ package linux
 import (
 	"os"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -72,4 +73,18 @@ func gstLacks(name string) bool {
 func gtkMediaUsesGST() bool {
 	m := os.Getenv("GTK_MEDIA")
 	return m == "" || m == "gstreamer"
+}
+
+// retireGSTPipeline frees a closed player's pipeline through free, on a goroutine of its own, once ready returns and the state change or seek the pipeline is in has ended, for which it waits settle at most.
+//
+// Never from the GTK thread: a teardown waits for the locks playbin's streaming threads hold, and those can hold them for good. They hold them while they open the audio output, which hangs in PipeWire's ALSA plugin before 1.6.12 without a server to reach (pipewire#5581), and for 30 seconds with a PulseAudio server that does not answer. A pipeline stuck there keeps the goroutine, rather than the app.
+func retireGSTPipeline(pipeline uintptr, ready func(), settle time.Duration, free func()) {
+	go func() {
+		ready()
+		if settle > 0 {
+			var state, pending int32
+			gstElementGetState(pipeline, &state, &pending, uint64(settle))
+		}
+		free()
+	}()
 }

@@ -47,13 +47,14 @@ func drawStyleChange(t *testing.T, build func(changed func() bool) core.Node, ch
 	}
 	var scope *core.Scope
 	var changed *core.Signal[bool]
+	// The environment is the test's, as a system that shows no animations, such as CI's Windows, would end the transition at once.
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		changed = core.NewSignal(cx, false)
 		return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(0xffffff), Color: styleBlack, FontSize: 14}, Children: []core.Node{
 			core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(40), Top: core.Pt(40), AlignItems: core.AlignStart}, Children: []core.Node{build(changed.Get)}},
 		}}
-	}, nsgotest.Size(styleW, styleH))
+	}, nsgotest.Size(styleW, styleH), nsgotest.Environment(core.Environment{}))
 	app.Settle()
 	// Pictures decode and the window presents after the app settles.
 	time.Sleep(300 * time.Millisecond)

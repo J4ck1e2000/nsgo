@@ -48,11 +48,14 @@ func TestCanvasGeometricTextMovesSmoothly(t *testing.T) {
 							inkW = min(tc.cellW, int(math.Ceil(float64(6+float32(frames)*step/max(scale, 1)+float32(d.MeasureText("Hg", font)))))+3)
 							d.SetFillColor(core.RGB(0xffffff)).FillRect(0, 0, float32(cols*tc.cellW), float32(2*frames/cols*cellH))
 							d.SetTextRendering(core.TextRenderingGeometricPrecision)
-							d.SetFillColor(core.RGB(0)).SetStrokeColor(core.RGB(0)).SetLineWidth(1)
+							d.SetStrokeColor(core.RGB(0)).SetLineWidth(1)
 							for i := range frames {
 								at := float32(i) * step / scale
-								x, y := float32(i%cols*tc.cellW)+6+at, float32(i/cols*2*cellH)+22+at
-								d.FillText(tc.text, x, y, font)
+								cellX, cellY := float32(i%cols*tc.cellW), float32(i/cols*2*cellH)
+								x, y := cellX+6+at, cellY+22+at
+								// Without an emoji font, the emoji draws as boxes wide enough to reach into the next cell, so each cell starts blank.
+								d.SetFillColor(core.RGB(0xffffff)).FillRect(cellX, cellY, float32(tc.cellW), 2*cellH)
+								d.SetFillColor(core.RGB(0)).FillText(tc.text, x, y, font)
 								d.StrokeText("Hg", x, y+cellH, font)
 							}
 						},

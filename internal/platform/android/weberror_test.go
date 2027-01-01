@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -166,7 +167,7 @@ func TestWebNodeErrorsJava(t *testing.T) {
 			continue
 		}
 		got, ok := ev.Data.(*driver.WebFailure)
-		if !ok || got == nil || *got != *w.failure {
+		if !ok || !reflect.DeepEqual(got, w.failure) {
 			t.Errorf("event %d: Data=%#v, want %#v", i, ev.Data, w.failure)
 		}
 	}
@@ -234,4 +235,39 @@ func TestWebNodeRenderProcessGoneJava(t *testing.T) {
 // TestWebNodeHoldsItsLoadsToItsHostsJava has WebNode.java load, on the JVM, what Go's check (TestFilterWebHosts) refuses or never sees: WebHostsCheck asserts that the view loads none of it, reports each refusal, and still loads what the hosts allow.
 func TestWebNodeHoldsItsLoadsToItsHostsJava(t *testing.T) {
 	runJavaAlgorithm(t, "weberror", "WebHostsCheck", nil, "WebNode", "WebMedia", "WebDownload", "Protocol", "NativeStateStore")
+}
+
+// TestWebNodeWithoutProviderJava runs WebNode.java on the JVM where the system has no WebView provider (WebMissingCheck asserts the placeholder, and that nothing the node is told ends the app) and decodes what it reports: once per view, an error wrapping driver.ErrWebEngineMissing (#5731).
+func TestWebNodeWithoutProviderJava(t *testing.T) {
+	out := runJavaAlgorithm(t, "weberror", "WebMissingCheck", nil, "WebNode", "WebMedia", "WebDownload", "Protocol", "NativeStateStore")
+	r := reader{out}
+	want := []struct {
+		url, text string
+		err       error
+	}{
+		{"https://app.example/first", "Android has no usable WebView provider: no provider", driver.ErrWebEngineMissing},
+		{"https://app.example/watch", "this device has no Android System WebView", driver.ErrWebEngineMissing},
+		{"https://app.example/live", driver.ErrWebProcessGone.Error() + ": killed", driver.ErrWebProcessGone},
+		{"https://app.example/live", "Android has no usable WebView provider: being updated", driver.ErrWebEngineMissing},
+	}
+	if n := int(r.u32()); n != len(want) {
+		t.Fatalf("WebNode reported %d errors, want %d", n, len(want))
+	}
+	for i, w := range want {
+		fr := reader{r.bytes()}
+		_, ev, data, _ := readEvent(&fr, nil)
+		f, ok := ev.Data.(*driver.WebFailure)
+		if data != "" || ev.Kind != driver.EventError || ev.ID != 79 || !ok || !errors.Is(f.Err, w.err) ||
+			ev.Text != w.text || ev.Navigation == nil || ev.Navigation.URL != w.url {
+			t.Errorf("error %d: event %+v, failure %+v, data %q; want %+v", i, ev, ev.Data, data, w)
+		}
+	}
+	testhost.RequireSource(t)
+	src, err := os.ReadFile(filepath.Join("java", "dev", "oneo", "nsgo", "WebNode.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), `static final String MISSING_DOMAIN = "`+webEngineMissingDomain+`";`) {
+		t.Errorf("WebNode.java's MISSING_DOMAIN is not %q", webEngineMissingDomain)
+	}
 }

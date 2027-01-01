@@ -2,7 +2,6 @@ package flow
 
 import (
 	"math"
-	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -26,6 +25,18 @@ const (
 
 var labelFont = core.Font{Size: labelSize, Weight: 500}
 
+// segLen returns the Euclidean length of (dx, dy), avoiding math.Hypot for
+// axis-aligned orthogonal segments.
+func segLen(dx, dy float64) float64 {
+	if dx == 0 {
+		return math.Abs(dy)
+	}
+	if dy == 0 {
+		return math.Abs(dx)
+	}
+	return math.Hypot(dx, dy)
+}
+
 // edgeCanvas draws the edges beneath the nodes, emphasizing those of the
 // hovered and selected nodes. While nodes move to a new layout each point
 // of a route follows the end it is nearer along the route: its arguments
@@ -44,30 +55,86 @@ func (v *view) edgeCanvas() core.Node {
 			v.laidOut.Get()
 			v.measured.Get()
 			look := v.look()
-			emphasized := map[int]bool{}
-			for _, id := range [...]string{v.hovered.Get(), v.selected()} {
-				if i, ok := v.index[id]; ok && id != "" {
-					emphasized[i] = true
+			emphA, emphB := -1, -1
+			if id := v.hovered.Get(); id != "" {
+				if i, ok := v.index[id]; ok {
+					emphA = i
 				}
+			}
+			if id := v.selected(); id != "" {
+				if i, ok := v.index[id]; ok {
+					emphB = i
+				}
+			}
+			isEmph := func(e renderEdge) bool {
+				return e.source == emphA || e.target == emphA || e.source == emphB || e.target == emphB
 			}
 			moving := v.moving.Get()
 			d.Translate(canvasBleed, canvasBleed)
 			d.SetLineCap(core.CapRound).SetLineJoin(core.JoinRound)
-			var routes []*route
+			var lineStack [16]point
+			lineBuf := lineStack[:0]
+			if !moving {
+				numRoutes := len(v.result.routes)
+				for pass := range 2 {
+					wantEmph := pass == 1
+					for i, e := range v.edges {
+						if i >= numRoutes || !v.nodes[e.source].measured || !v.nodes[e.target].measured {
+							continue
+						}
+						laid := v.result.routes[i]
+						if len(laid) < 2 || isEmph(e) != wantEmph {
+							continue
+						}
+						color, width := look.line, e.width
+						if width <= 0 {
+							width = defaultEdgeWidth
+						}
+						if wantEmph {
+							width += .5
+							color = look.emphasis
+						}
+						if e.color != 0 {
+							color = ink{color: e.color, alpha: 1}
+						}
+						if v.nodes[e.source].muted || v.nodes[e.target].muted {
+							color = color.faded(mutedEdgeOpacity)
+						}
+						lineBuf = drawStaticEdge(d, laid, lineBuf, float32(width), color, e.dashed)
+					}
+				}
+				for i, e := range v.edges {
+					if e.label == "" || i >= numRoutes || !v.nodes[e.source].measured || !v.nodes[e.target].measured {
+						continue
+					}
+					laid := v.result.routes[i]
+					if len(laid) < 2 {
+						continue
+					}
+					alpha := float32(1)
+					if v.nodes[e.source].muted || v.nodes[e.target].muted {
+						alpha = mutedEdgeOpacity
+					}
+					drawStaticLabel(d, laid, e.label, look, alpha)
+				}
+				return
+			}
+			routes := make([]*route, len(v.edges))
 			for i, e := range v.edges {
-				routes = append(routes, v.route(i, e, moving))
+				routes[i] = v.route(i, e, true)
 			}
 			for pass := range 2 {
+				wantEmph := pass == 1
 				for i, e := range v.edges {
 					r := routes[i]
-					if r == nil || (emphasized[e.source] || emphasized[e.target]) != (pass == 1) {
+					if r == nil || isEmph(e) != wantEmph {
 						continue
 					}
 					color, width := look.line, e.width
 					if width <= 0 {
 						width = defaultEdgeWidth
 					}
-					if pass == 1 {
+					if wantEmph {
 						width += .5
 						color = look.emphasis
 					}
@@ -77,7 +144,7 @@ func (v *view) edgeCanvas() core.Node {
 					if v.nodes[e.source].muted || v.nodes[e.target].muted {
 						color = color.faded(mutedEdgeOpacity)
 					}
-					r.draw(d, float32(width), color, e.dashed)
+					lineBuf = r.draw(d, lineBuf, float32(width), color, e.dashed)
 				}
 			}
 			for i, e := range v.edges {
@@ -90,6 +157,127 @@ func (v *view) edgeCanvas() core.Node {
 				}
 			}
 		}}
+}
+
+func drawStaticEdge(d *core.Drawing, points []point, lineBuf []point, width float32, c ink, dashed bool) []point {
+	n := len(points)
+	end, before := points[n-1], points[n-2]
+	dx, dy := end.x-before.x, end.y-before.y
+	length := segLen(dx, dy)
+	if length == 0 {
+		return lineBuf
+	}
+	ux, uy := dx/length, dy/length
+	head := math.Min(arrowLength, length)
+	line := append(lineBuf[:0], points...)
+	line[n-1] = point{end.x - ux*head*.8, end.y - uy*head*.8}
+
+	c.stroke(d)
+	d.SetLineWidth(width)
+	if dashed {
+		drawStaticDashes(d, line)
+		d.SetLineDash()
+	} else {
+		d.BeginPath()
+		d.MoveTo(float32(line[0].x), float32(line[0].y))
+		for k := 1; k+1 < n; k++ {
+			prev, at, next := line[k-1], line[k], line[k+1]
+			in, out := segLen(at.x-prev.x, at.y-prev.y), segLen(next.x-at.x, next.y-at.y)
+			if in == 0 || out == 0 {
+				continue
+			}
+			rad := math.Min(cornerRadius, math.Min(in, out)/2)
+			ax, ay := at.x-(at.x-prev.x)/in*rad, at.y-(at.y-prev.y)/in*rad
+			bx, by := at.x+(next.x-at.x)/out*rad, at.y+(next.y-at.y)/out*rad
+			d.LineTo(float32(ax), float32(ay))
+			d.QuadTo(float32(at.x), float32(at.y), float32(bx), float32(by))
+		}
+		d.LineTo(float32(line[n-1].x), float32(line[n-1].y))
+		d.Stroke()
+	}
+
+	c.fill(d)
+	c.stroke(d)
+	d.SetLineWidth(1)
+	d.BeginPath().MoveTo(float32(end.x), float32(end.y)).
+		LineTo(float32(end.x-ux*head-uy*arrowHalfWidth), float32(end.y-uy*head+ux*arrowHalfWidth)).
+		LineTo(float32(end.x-ux*head+uy*arrowHalfWidth), float32(end.y-uy*head-ux*arrowHalfWidth)).
+		ClosePath().Fill().Stroke()
+	return line
+}
+
+func drawStaticDashes(d *core.Drawing, line []point) {
+	const period = dashLength + dashGap
+	d.SetLineDash(dashLength, dashGap)
+	phase := 0.0
+	piece := func(a, b point) {
+		length := segLen(b.x-a.x, b.y-a.y)
+		if length == 0 {
+			return
+		}
+		ux, uy := (b.x-a.x)/length, (b.y-a.y)/length
+		if math.Abs(ux) > .999 || math.Abs(uy) > .999 {
+			anchor := ux*a.x + uy*a.y
+			if ux < 0 || uy < 0 {
+				anchor += dashLength
+			}
+			phase = math.Mod(math.Mod(anchor, period)+period, period)
+		}
+		d.SetLineDashOffset(float32(phase))
+		d.BeginPath().MoveTo(float32(a.x), float32(a.y)).LineTo(float32(b.x), float32(b.y)).Stroke()
+		phase = math.Mod(phase+length, period)
+	}
+	from := line[0]
+	n := len(line)
+	for k := 1; k+1 < n; k++ {
+		prev, at, next := line[k-1], line[k], line[k+1]
+		in, out := segLen(at.x-prev.x, at.y-prev.y), segLen(next.x-at.x, next.y-at.y)
+		if in == 0 || out == 0 {
+			continue
+		}
+		rad := math.Min(cornerRadius, math.Min(in, out)/2)
+		a := point{at.x - (at.x-prev.x)/in*rad, at.y - (at.y-prev.y)/in*rad}
+		b := point{at.x + (next.x-at.x)/out*rad, at.y + (next.y-at.y)/out*rad}
+		piece(from, a)
+		length, prevPt := 0.0, a
+		for step := 1; step <= cornerSteps; step++ {
+			t := float64(step) / cornerSteps
+			u := 1 - t
+			q := point{u*u*a.x + 2*u*t*at.x + t*t*b.x, u*u*a.y + 2*u*t*at.y + t*t*b.y}
+			length += segLen(q.x-prevPt.x, q.y-prevPt.y)
+			prevPt = q
+		}
+		d.SetLineDashOffset(float32(phase))
+		d.BeginPath().MoveTo(float32(a.x), float32(a.y)).QuadTo(float32(at.x), float32(at.y), float32(b.x), float32(b.y)).Stroke()
+		phase = math.Mod(phase+length, period)
+		from = b
+	}
+	piece(from, line[n-1])
+}
+
+func drawStaticLabel(d *core.Drawing, points []point, text string, look inks, alpha float32) {
+	best, length := 1, -1.0
+	for k := 1; k < len(points); k++ {
+		if l := segLen(points[k].x-points[k-1].x, points[k].y-points[k-1].y); l > length {
+			best, length = k, l
+		}
+	}
+	a, b := points[best-1], points[best]
+	x, y := (a.x+b.x)/2, (a.y+b.y)/2
+	m := d.TextMetrics(text, labelFont)
+	tw, th := float64(m.Width), float64(m.LineHeight)
+	bx, by, bw, bh := float32(x-tw/2-labelPadX), float32(y-th/2-labelPadY), float32(tw+2*labelPadX), float32(th+2*labelPadY)
+	d.BeginPath().RoundRect(bx, by, bw, bh, bh/2)
+	if look.labelBackground.color == 0 {
+		d.Save().SetComposite(core.CompositeDestinationOut).SetAlpha(alpha).SetFillColor(core.RGB(0)).Fill().Restore()
+	} else {
+		look.labelBackground.faded(alpha).fill(d)
+		d.Fill()
+	}
+	look.labelBorder.faded(alpha).stroke(d)
+	d.SetLineWidth(1).Stroke()
+	look.label.faded(alpha).fill(d)
+	d.SetTextBaseline(core.BaselineTop).FillText(text, bx+labelPadX, by+labelPadY, labelFont)
 }
 
 // route is an edge's laid out points and, while its ends move, the nodes
@@ -115,15 +303,13 @@ func (v *view) route(i int, e renderEdge, moving bool) *route {
 	r := &route{points: laid, weights: make([]float64, len(laid))}
 	total := 0.0
 	for k := 1; k < len(laid); k++ {
-		total += math.Hypot(laid[k].x-laid[k-1].x, laid[k].y-laid[k-1].y)
+		total += segLen(laid[k].x-laid[k-1].x, laid[k].y-laid[k-1].y)
+		r.weights[k] = total
 	}
-	along := 0.0
-	for k := range laid {
-		if k > 0 {
-			along += math.Hypot(laid[k].x-laid[k-1].x, laid[k].y-laid[k-1].y)
-		}
-		if total > 0 {
-			r.weights[k] = along / total
+	if total > 0 {
+		inv := 1 / total
+		for k := 1; k < len(laid); k++ {
+			r.weights[k] *= inv
 		}
 	}
 	if moving {
@@ -185,20 +371,20 @@ func (r *route) quadTo(d *core.Drawing, c point, cw float64, p point, w float64)
 }
 
 // draw strokes the route with rounded bends, ending in an arrowhead.
-func (r *route) draw(d *core.Drawing, width float32, c ink, dashed bool) {
+func (r *route) draw(d *core.Drawing, lineBuf []point, width float32, c ink, dashed bool) []point {
 	points := r.points
 	n := len(points)
 	end, before := points[n-1], points[n-2]
 	dx, dy := end.x-before.x, end.y-before.y
-	length := math.Hypot(dx, dy)
+	length := segLen(dx, dy)
 	if length == 0 {
-		return
+		return lineBuf
 	}
 	ux, uy := dx/length, dy/length
 	head := math.Min(arrowLength, length)
-	line := slices.Clone(points)
+	line := append(lineBuf[:0], points...)
 	line[n-1] = point{end.x - ux*head*.8, end.y - uy*head*.8}
-	weights := slices.Clone(r.weights)
+	weights := r.weights
 	r.shifted(d, 0, func() {
 		c.stroke(d)
 		d.SetLineWidth(width)
@@ -227,6 +413,7 @@ func (r *route) draw(d *core.Drawing, width float32, c ink, dashed bool) {
 			LineTo(float32(end.x-ux*head+uy*arrowHalfWidth), float32(end.y-uy*head-ux*arrowHalfWidth)).
 			ClosePath().Fill().Stroke()
 	})
+	return line
 }
 
 // dashes strokes a dashed route a piece at a time: a straight piece along
@@ -237,7 +424,7 @@ func (r *route) dashes(d *core.Drawing, line []point, weights []float64) {
 	d.SetLineDash(dashLength, dashGap)
 	phase := 0.0
 	piece := func(a point, wa float64, b point, wb float64) {
-		length := math.Hypot(b.x-a.x, b.y-a.y)
+		length := segLen(b.x-a.x, b.y-a.y)
 		if length == 0 {
 			return
 		}
@@ -267,7 +454,7 @@ func (r *route) dashes(d *core.Drawing, line []point, weights []float64) {
 			t := float64(step) / cornerSteps
 			u := 1 - t
 			q := point{u*u*a.x + 2*u*t*control.x + t*t*b.x, u*u*a.y + 2*u*t*control.y + t*t*b.y}
-			length += math.Hypot(q.x-prev.x, q.y-prev.y)
+			length += segLen(q.x-prev.x, q.y-prev.y)
 			prev = q
 		}
 		d.SetLineDashOffset(float32(phase))
@@ -287,7 +474,7 @@ func (r *route) label(d *core.Drawing, text string, look inks, alpha float32) {
 	points := r.points
 	best, length := 1, -1.0
 	for k := 1; k < len(points); k++ {
-		if l := math.Hypot(points[k].x-points[k-1].x, points[k].y-points[k-1].y); l > length {
+		if l := segLen(points[k].x-points[k-1].x, points[k].y-points[k-1].y); l > length {
 			best, length = k, l
 		}
 	}
@@ -320,7 +507,7 @@ func (r *route) label(d *core.Drawing, text string, look inks, alpha float32) {
 func corners(points []point, weights []float64, bend func(a, control, b point, wa, wc, wb float64)) {
 	for k := 1; k+1 < len(points); k++ {
 		prev, at, next := points[k-1], points[k], points[k+1]
-		in, out := math.Hypot(at.x-prev.x, at.y-prev.y), math.Hypot(next.x-at.x, next.y-at.y)
+		in, out := segLen(at.x-prev.x, at.y-prev.y), segLen(next.x-at.x, next.y-at.y)
 		if in == 0 || out == 0 {
 			continue
 		}

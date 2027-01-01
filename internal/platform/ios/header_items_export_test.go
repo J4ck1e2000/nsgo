@@ -34,7 +34,8 @@ func HeaderItems() (items []HeaderItemState, glass []apple.CGRect) {
 			slices.Reverse(items)
 			var walk func(n objc.ID)
 			walk = func(n objc.ID) {
-				if strings.HasSuffix(apple.GoString(n.Send(sel("class")).Send(sel("description"))), "GlassInteractionView") {
+				name := apple.GoString(n.Send(sel("class")).Send(sel("description")))
+				if strings.HasSuffix(name, "GlassInteractionView") || name == platterGlass {
 					glass = append(glass, window(n))
 				}
 				subs := n.Send(sel("subviews"))

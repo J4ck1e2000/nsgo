@@ -101,7 +101,7 @@ func (m *Microphone) connect(t testing.TB) {
 	m.mu.Unlock()
 	driver.ConnectRecordings(m.command)
 	m.report(state)
-	t.Cleanup(func() {
+	atCleanup(t, func() {
 		m.mu.Lock()
 		var end, capEnd map[string]any
 		if m.running != nil {

@@ -359,10 +359,36 @@ func (n *Node) String() string {
 	return n.Type.Name + "(" + strings.TrimSuffix(strings.TrimPrefix(n.Content.String(), "<"), ">") + ")"
 }
 
+const (
+	fragBlockShift = 4
+	fragBlockSize  = 1 << fragBlockShift
+	fragIndexMin   = 32
+)
+
 // Fragment is a node's children.
 type Fragment struct {
 	Content []*Node
 	Size    int
+	// blockOffsets stores the starting offset of every fragBlockSize-th child
+	// when len(Content) >= fragIndexMin, enabling O(log N) lookups in large
+	// fragments with ~1/16th the memory of per-child prefix sums.
+	blockOffsets []int
+}
+
+func makeFragment(content []*Node, size int) *Fragment {
+	var bo []int
+	if len(content) >= fragIndexMin {
+		nBlocks := (len(content) + fragBlockSize - 1) >> fragBlockShift
+		bo = make([]int, nBlocks)
+		off := 0
+		for i, c := range content {
+			if i&(fragBlockSize-1) == 0 {
+				bo[i>>fragBlockShift] = off
+			}
+			off += c.NodeSize()
+		}
+	}
+	return &Fragment{Content: content, Size: size, blockOffsets: bo}
 }
 
 var emptyFragment = &Fragment{}
@@ -374,6 +400,9 @@ func EmptyFragment() *Fragment { return emptyFragment }
 func FragmentFrom(nodes ...*Node) *Fragment {
 	if len(nodes) == 0 {
 		return emptyFragment
+	}
+	if len(nodes) == 1 {
+		return &Fragment{Content: nodes, Size: nodes[0].NodeSize()}
 	}
 	var joined []*Node
 	size := 0
@@ -392,7 +421,7 @@ func FragmentFrom(nodes ...*Node) *Fragment {
 	if joined == nil {
 		joined = nodes
 	}
-	return &Fragment{Content: joined, Size: size}
+	return makeFragment(joined, size)
 }
 
 func (f *Fragment) ChildCount() int { return len(f.Content) }
@@ -411,13 +440,35 @@ func (f *Fragment) MaybeChild(i int) *Node {
 func (f *Fragment) FirstChild() *Node { return f.MaybeChild(0) }
 func (f *Fragment) LastChild() *Node  { return f.MaybeChild(len(f.Content) - 1) }
 
+// seekBlock returns the starting child index and offset of the block that
+// contains pos (or 0, 0 when no block index is present).
+func (f *Fragment) seekBlock(pos int) (int, int) {
+	bo := f.blockOffsets
+	if len(bo) == 0 || pos <= 0 {
+		return 0, 0
+	}
+	// Binary search for the last block with bo[b] <= pos.
+	lo, hi := 0, len(bo)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if bo[mid] <= pos {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	b := max(lo-1, 0)
+	return b << fragBlockShift, bo[b]
+}
+
 // NodesBetween calls fn on the nodes between from and to.
 func (f *Fragment) NodesBetween(from, to int, fn func(*Node, int, *Node, int) bool, start int, parent *Node) {
-	pos := 0
-	for i, child := range f.Content {
+	i, pos := f.seekBlock(from)
+	for ; i < len(f.Content); i++ {
 		if pos >= to {
 			break
 		}
+		child := f.Content[i]
 		end := pos + child.NodeSize()
 		if end > from && fn(child, start+pos, parent, i) && child.Content.Size > 0 {
 			s := pos + 1
@@ -473,14 +524,15 @@ func (f *Fragment) Append(o *Fragment) *Fragment {
 		return o
 	}
 	last, first := f.LastChild(), o.FirstChild()
-	content := slices.Clone(f.Content)
+	content := make([]*Node, len(f.Content), len(f.Content)+len(o.Content))
+	copy(content, f.Content)
 	i := 0
 	if last.IsText() && last.SameMarkup(first) {
 		content[len(content)-1] = last.WithText(last.Text + first.Text)
 		i = 1
 	}
 	content = append(content, o.Content[i:]...)
-	return &Fragment{Content: content, Size: f.Size + o.Size}
+	return makeFragment(content, f.Size+o.Size)
 }
 
 // Cut is the fragment from from to to; to past its end when negative.
@@ -494,11 +546,12 @@ func (f *Fragment) Cut(from, to int) *Fragment {
 	var result []*Node
 	size := 0
 	if to > from {
-		pos := 0
-		for _, child := range f.Content {
+		i, pos := f.seekBlock(from)
+		for ; i < len(f.Content); i++ {
 			if pos >= to {
 				break
 			}
+			child := f.Content[i]
 			end := pos + child.NodeSize()
 			if end > from {
 				if pos < from || end > to {
@@ -514,7 +567,7 @@ func (f *Fragment) Cut(from, to int) *Fragment {
 			pos = end
 		}
 	}
-	return &Fragment{Content: result, Size: size}
+	return makeFragment(result, size)
 }
 
 // CutByIndex is its children from from to to.
@@ -530,7 +583,7 @@ func (f *Fragment) CutByIndex(from, to int) *Fragment {
 	for _, c := range content {
 		size += c.NodeSize()
 	}
-	return &Fragment{Content: content, Size: size}
+	return makeFragment(content, size)
 }
 
 // ReplaceChild is the fragment with child i replaced.
@@ -541,17 +594,38 @@ func (f *Fragment) ReplaceChild(i int, node *Node) *Fragment {
 	}
 	content := slices.Clone(f.Content)
 	content[i] = node
-	return &Fragment{Content: content, Size: f.Size + node.NodeSize() - current.NodeSize()}
+	delta := node.NodeSize() - current.NodeSize()
+	var bo []int
+	if len(f.blockOffsets) > 0 {
+		if delta == 0 {
+			bo = f.blockOffsets
+		} else {
+			bo = slices.Clone(f.blockOffsets)
+			firstAffected := (i >> fragBlockShift) + 1
+			for b := firstAffected; b < len(bo); b++ {
+				bo[b] += delta
+			}
+		}
+	} else if len(content) >= fragIndexMin {
+		return makeFragment(content, f.Size+delta)
+	}
+	return &Fragment{Content: content, Size: f.Size + delta, blockOffsets: bo}
 }
 
 // AddToStart is the fragment after node.
 func (f *Fragment) AddToStart(node *Node) *Fragment {
-	return &Fragment{Content: append([]*Node{node}, f.Content...), Size: f.Size + node.NodeSize()}
+	content := make([]*Node, 1+len(f.Content))
+	content[0] = node
+	copy(content[1:], f.Content)
+	return makeFragment(content, f.Size+node.NodeSize())
 }
 
 // AddToEnd is the fragment before node.
 func (f *Fragment) AddToEnd(node *Node) *Fragment {
-	return &Fragment{Content: append(slices.Clone(f.Content), node), Size: f.Size + node.NodeSize()}
+	content := make([]*Node, len(f.Content)+1)
+	copy(content, f.Content)
+	content[len(f.Content)] = node
+	return makeFragment(content, f.Size+node.NodeSize())
 }
 
 // Eq says two fragments are equal.
@@ -571,9 +645,12 @@ func (f *Fragment) findIndex(pos int, round bool) (int, int) {
 	if pos > f.Size || pos < 0 {
 		panic(fmt.Sprintf("richeditor: position %d outside of fragment (%s)", pos, f))
 	}
-	cur := 0
-	for i := 0; ; i++ {
-		end := cur + f.Child(i).NodeSize()
+	i, cur := f.seekBlock(pos)
+	if cur == pos {
+		return i, cur
+	}
+	for ; ; i++ {
+		end := cur + f.Content[i].NodeSize()
 		if end >= pos {
 			if end == pos || round {
 				return i + 1, end
@@ -611,13 +688,7 @@ func findDiffStart(a, b *Fragment, pos int) int {
 			return pos
 		}
 		if ca.IsText() && ca.Text != cb.Text {
-			ra, rb := utf16.Encode([]rune(ca.Text)), utf16.Encode([]rune(cb.Text))
-			j := 0
-			for j < len(ra) && j < len(rb) && ra[j] == rb[j] {
-				j++
-				pos++
-			}
-			return pos
+			return pos + utf16DiffOffset(ca.Text, cb.Text)
 		}
 		if ca.Content.Size > 0 || cb.Content.Size > 0 {
 			if inner := findDiffStart(ca.Content, cb.Content, pos+1); inner >= 0 {
@@ -626,6 +697,41 @@ func findDiffStart(a, b *Fragment, pos int) int {
 		}
 		pos += ca.NodeSize()
 	}
+}
+
+// utf16DiffOffset returns the first UTF-16 code-unit index where a and b differ,
+// matching utf16.Encode([]rune(a)) vs utf16.Encode([]rune(b)) with zero allocations.
+func utf16DiffOffset(a, b string) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[i] < utf8.RuneSelf && a[i] == b[i] {
+		i++
+	}
+	u16 := i
+	ia, ib := i, i
+	for ia < len(a) && ib < len(b) {
+		ra, sa := utf8.DecodeRuneInString(a[ia:])
+		rb, sb := utf8.DecodeRuneInString(b[ib:])
+		if ra == rb {
+			if ra >= 0x10000 {
+				u16 += 2
+			} else {
+				u16++
+			}
+			ia += sa
+			ib += sb
+			continue
+		}
+		if ra >= 0x10000 && rb >= 0x10000 {
+			ha, _ := utf16.EncodeRune(ra)
+			hb, _ := utf16.EncodeRune(rb)
+			if ha == hb {
+				u16++
+			}
+		}
+		return u16
+	}
+	return u16
 }
 
 // Slice is a piece of a document: content with OpenStart and OpenEnd

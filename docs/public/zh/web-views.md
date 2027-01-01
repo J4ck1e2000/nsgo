@@ -18,7 +18,7 @@ core.WebView{Source: core.WebSource{Src: "https://nsgo.dev"}, Style: core.Style{
 - `OnNavigationStateChange` 报告 URL、标题和历史记录。
 - `UserAgent` 替换用户代理；`UserAgentSuffix` 在后面追加。
 - `InjectedJavaScriptBeforeContent` 在页面自己的脚本之前运行脚本。
-- Windows 用 WebView2 Runtime 显示网页，Linux 用 WebKitGTK 6.0。没有安装时，视图显示占位内容，`OnError` 收到一次包装 `core.ErrWebEngineMissing` 的 `*core.WebError`：请提示用户安装并重新启动应用。
+- Windows 用 WebView2 Runtime 显示网页，Linux 用 WebKitGTK 6.0，Android 用系统的 WebView 提供程序（通常是 Android System WebView）。没有安装，或在 Android 上被停用时，视图显示占位内容，`OnError` 收到一次包装 `core.ErrWebEngineMissing` 的 `*core.WebError`：请提示用户安装或启用它，并重新启动应用。
 - 从第一帧起就处于 `DisplayNone` 下的视图不会创建，首次显示前什么也不加载，用户从未打开的标签页因此不占用网页进程；要提前加载页面，对它的 `Ref` 调用 `Reload`。之后再隐藏的视图会继续运行。Linux 上页面总要等到显示才加载。
 - `RunInBackground` 让页面在视图看不见时（例如窗口隐藏时）继续运行，适用于 macOS 14、iOS 17 及以上。不设置时，WebKit 会在页面最后一次显示的几分钟后，或从未显示过的页面加载几秒后，把它连同定时器一起挂起。设置后定时器仍会像浏览器的后台标签页那样变慢，iOS 也仍会在后台挂起整个应用。Windows、Linux、Android 和 Web 不会因为页面看不见而挂起它。
 
@@ -37,8 +37,8 @@ tvOS 和小程序没有网页视图：那里 `cx.Env().HasWebView()` 为 false�
   const open = window.open;
   window.open = (...args) => open.apply(window, args) ?? { closed: true, close() {}, focus() {} };
   ```
-- **全屏**：页面和带 `allow="fullscreen"` 的框架可以像在浏览器里一样让元素全屏，`OnFullScreenChange` 告诉应用何时进入和退出。macOS 和 iOS 用单独的窗口显示该元素。Windows 和 Linux 上应用的窗口进入全屏，但元素只填满视图，所以在它退出之前要让视图填满窗口。Android 会拒绝全屏（[#5707](https://github.com/nsgo-dev/nsgo/issues/5707)）。
-- **对话框和文件输入框**：`alert`、`confirm`、`prompt` 显示系统的对话框，以页面的源为标题；`<input type="file">` 打开系统的选择器（Android 暂不支持），都不需要设置。在 macOS 上，用户看不见的窗口里的页面不显示对话框，按用户取消继续执行；选择器也不按 `accept` 过滤文件。
+- **全屏**：页面和带 `allow="fullscreen"` 的框架可以像在浏览器里一样让元素全屏，`OnFullScreenChange` 告诉应用何时进入和退出。macOS 和 iOS 用单独的窗口显示该元素。Windows 和 Linux 上应用的窗口进入全屏，但元素只填满视图，所以在它退出之前要让视图填满窗口。Android 上该元素会覆盖 activity 的窗口并隐藏系统栏，按返回键或隐藏视图都会让它退出；嵌入你的应用的宿主无需为此编写代码。
+- **对话框和文件输入框**：`alert`、`confirm`、`prompt` 显示系统的对话框，以页面的源为标题；`<input type="file">` 打开系统的选择器，都不需要设置；只有嵌入到 Android 宿主时，宿主需要[转发 Activity 的结果](embedding.md#android)。在 macOS 上，用户看不见的窗口里的页面不显示对话框，按用户取消继续执行；选择器也不按 `accept` 过滤文件。
 - **下载**：`OnDownloadStart` 在下载正文写入前运行，接收 `core.WebDownloadRequest` 和一次性 `decide(path string)` 回调：传入绝对文件路径会通过同目录临时文件原子重命名保存，传入 `""` 则在写入前取消（丢弃 `decide` 或卸载视图也会安全取消）。在 macOS、iOS（`WKWebView`）和 Windows（`WebView2`）上可异步搭配 `Scope.ChooseSaveDestination`；在 Linux（`WebKitGTK`）上，`decide-destination` 是有超时上限的同步信号，应以程序化方式决定路径，或先 `decide("")` 取消后交由 `Scope.ChooseSaveDestination` 与 `Scope.Download` 处理。Android 的保存对话框不返回路径，因此应选择应用自身存储中的文件，可以立即决定，也可以先询问用户；决定之前不会重新请求下载内容。未设置 `OnDownloadStart` 时，`OnDownload` 将文件保存到应用数据目录的 `downloads/<id>/`；两者都未设置时下载会被取消。无头测试可用 `nsgotest` 的 `App.StartWebDownload`。
 - **代理与请求/响应头**：`Proxy`（`core.WebProxy`）在 macOS 14+、iOS 17+、Windows 和 Linux 上通过 HTTP、HTTPS 或 SOCKS5 代理路由流量。`WebView.Headers` 仅作用于初始 URL 请求；由于 `WKWebView` 禁止注册 `http`/`https` 协议处理器且无法通过 `WKContentRuleList` 或导航策略回调改写子资源/`fetch`/XHR 请求头、`WebKitGTK 6.0` 在 UI 进程无法改写请求/响应头、Android 的 `shouldInterceptRequest` 不提供 `POST` 请求体，NSGo 不提供跨平台的子资源请求/响应头改写钩子。需要完整改写请求或响应头时，请将 `WebView.Proxy` 与应用自建的本地 Go HTTP 代理搭配使用。
 - **声音**：`Muted` 让页面静音。

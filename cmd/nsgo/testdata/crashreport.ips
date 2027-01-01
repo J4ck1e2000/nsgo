@@ -1,0 +1,18 @@
+{"app_name":"Fixture","timestamp":"2026-12-28 10:00:00.00 +0000","app_version":"1.0","bundleID":"dev.nsgo.test","bug_type":"309","os_version":"macOS 15.7.3 (24G419)","incident_id":"00000000-0000-0000-0000-000000000000","name":"Fixture"}
+{
+  "pid": 4242,
+  "procName": "Fixture",
+  "exception": {"codes": "0x0000000000000002, 0x000000016b5fffe0", "rawCodes": [2, 6096420832], "type": "EXC_BAD_ACCESS", "signal": "SIGILL", "subtype": "KERN_PROTECTION_FAILURE at 0x000000016b5fffe0"},
+  "termination": {"flags": 0, "code": 4, "namespace": "SIGNAL", "indicator": "Illegal instruction: 4", "byProc": "exc handler", "byPid": 4242},
+  "asi": {"libsystem_c.dylib": ["a fixture message"]},
+  "faultingThread": 1,
+  "threads": [
+    {"id": 1, "name": "idle", "frames": [{"imageOffset": 16, "symbol": "mach_msg2_trap", "symbolLocation": 8, "imageIndex": 1}]},
+    {"id": 2, "triggered": true, "queue": "com.apple.main-thread", "frames": [
+      {"imageOffset": 4660, "symbol": "-[UIView layoutSubviews]", "symbolLocation": 12, "imageIndex": 0},
+      {"imageOffset": 22136, "imageIndex": 2},
+      {"imageOffset": 64, "symbol": "main.main", "symbolLocation": 4, "imageIndex": 2, "sourceFile": "main.go", "sourceLine": 7}
+    ]}
+  ],
+  "usedImages": [{"name": "UIKitCore"}, {"name": "libsystem_kernel.dylib"}, {"name": "Fixture"}]
+}

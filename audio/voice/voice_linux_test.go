@@ -3,11 +3,13 @@
 package voice
 
 import (
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -143,4 +145,34 @@ func TestWrapPulseMainloopLockPinsOSThread(t *testing.T) {
 		}()
 		panicLock(0x42)
 	}()
+}
+
+// lateSession counts how often it is closed.
+type lateSession struct {
+	voiceBackend
+	closed int
+}
+
+func (s *lateSession) Close() { s.closed++ }
+
+func TestSessionThatOpensLateIsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &lateSession{}
+		open := func(took time.Duration) (voiceBackend, error) {
+			return openWithin(openWait, nil, func() (voiceBackend, error) {
+				time.Sleep(took)
+				return s, nil
+			})
+		}
+		if got, err := open(openWait - time.Millisecond); got != s || err != nil || s.closed != 0 {
+			t.Fatalf("a session in time = %v, %v, closed %d times", got, err, s.closed)
+		}
+		if got, err := open(openWait + time.Second); got != nil || !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("a late session = %v, %v", got, err)
+		}
+		time.Sleep(2 * time.Second)
+		if s.closed != 1 {
+			t.Fatalf("the late session was closed %d times, want 1", s.closed)
+		}
+	})
 }

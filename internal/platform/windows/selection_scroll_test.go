@@ -111,7 +111,7 @@ func TestSelectionScrollNestedPort(t *testing.T) {
 	outer.children, inner.children, text.parent = []*view{inner}, []*view{text}, inner
 	w.views = append(w.views, inner)
 	port, ok := w.selectionScrollPort(inner)
-	if !ok || port != (rectF{20, 30, 220, 140}) {
+	if !ok || port != (rectF{0, 50, 200, 160}) {
 		t.Fatalf("clipped inner viewport = %v, %v", port, ok)
 	}
 	p := driver.Point{X: 100, Y: 31}
@@ -139,7 +139,7 @@ func TestSelectionScrollClippedPort(t *testing.T) {
 	sc.frame = driver.Bounds{Origin: driver.Point{X: -20, Y: -30}, Size: driver.Size{Width: 200, Height: 200}}
 	w.views = append(w.views, clip)
 	port, ok := w.selectionScrollPort(sc)
-	if !ok || port != (rectF{24, 44, 176, 136}) {
+	if !ok || port != (rectF{24, 34, 176, 126}) {
 		t.Fatalf("clipped padding box = %v, %v", port, ok)
 	}
 	if v, to := w.selectionScrollTarget(text, driver.Point{X: 100, Y: 45}, frameInterval); v != sc || to.Y >= sc.offset.Y {

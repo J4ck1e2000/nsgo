@@ -2,7 +2,6 @@ package plot
 
 import (
 	"math"
-	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -208,31 +207,41 @@ func (m *moves[P]) left() core.AnimatedNode {
 // valuePose is the values a mark places along its scales, a few per row in
 // the plot's units, what Motion.Update moves between, so that a new size
 // moves nothing and a new domain moves the mark with the scales. Rows are
-// matched by key where keys holds one per row (a row's x on a linear
-// scale), else by index; NaN is no value.
+// stored flat (stride floats per row) to avoid per-row slice allocations.
+// Rows are matched by key where keys holds one per row (a row's x on a
+// linear scale), else by index; NaN is no value.
 type valuePose struct {
-	keys []float64
-	rows [][]float64
+	keys   []float64
+	stride int
+	data   []float64
+}
+
+func (p valuePose) numRows() int {
+	if p.stride <= 0 {
+		return 0
+	}
+	return len(p.data) / p.stride
+}
+
+func (p valuePose) row(i int) []float64 {
+	off := i * p.stride
+	return p.data[off : off+p.stride]
 }
 
 func (p valuePose) same(o valuePose) bool {
-	if len(p.rows) != len(o.rows) || len(p.keys) != len(o.keys) {
+	if p.stride != o.stride || len(p.data) != len(o.data) || len(p.keys) != len(o.keys) {
 		return false
 	}
-	eq := func(a, b float64) bool { return a == b || math.IsNaN(a) && math.IsNaN(b) }
 	for i, k := range p.keys {
-		if !eq(k, o.keys[i]) {
+		ok := o.keys[i]
+		if k != ok && !(math.IsNaN(k) && math.IsNaN(ok)) {
 			return false
 		}
 	}
-	for i, r := range p.rows {
-		if len(r) != len(o.rows[i]) {
+	for i, v := range p.data {
+		ov := o.data[i]
+		if v != ov && !(math.IsNaN(v) && math.IsNaN(ov)) {
 			return false
-		}
-		for j, v := range r {
-			if !eq(v, o.rows[i][j]) {
-				return false
-			}
 		}
 	}
 	return true
@@ -242,7 +251,7 @@ func (p valuePose) same(o valuePose) bool {
 // with different row counts, or a switch between keyed and unkeyed rows.
 func (p valuePose) unmatched(to valuePose) bool {
 	if p.keys == nil && to.keys == nil {
-		return len(p.rows) != len(to.rows)
+		return p.numRows() != to.numRows()
 	}
 	return p.keys == nil || to.keys == nil
 }
@@ -275,17 +284,23 @@ func (p valuePose) match(to valuePose) func(row int) int {
 func (p valuePose) lerp(to valuePose, t float32) valuePose {
 	from := p.match(to)
 	f := float64(t)
-	out := valuePose{keys: to.keys, rows: make([][]float64, len(to.rows))}
-	for row, r := range to.rows {
-		values := slices.Clone(r)
-		if i := from(row); i >= 0 && len(p.rows[i]) == len(r) {
-			for j, b := range r {
-				if a := p.rows[i][j]; isFinite(a) && isFinite(b) {
-					values[j] = a + float64((b-a)*f)
+	n := to.numRows()
+	stride := to.stride
+	data := make([]float64, len(to.data))
+	copy(data, to.data)
+	if p.stride == stride && stride > 0 {
+		for row := range n {
+			if i := from(row); i >= 0 {
+				dstOff := row * stride
+				srcOff := i * stride
+				for j := range stride {
+					a, b := p.data[srcOff+j], to.data[dstOff+j]
+					if isFinite(a) && isFinite(b) {
+						data[dstOff+j] = a + float64((b-a)*f)
+					}
 				}
 			}
 		}
-		out.rows[row] = values
 	}
-	return out
+	return valuePose{keys: to.keys, stride: stride, data: data}
 }

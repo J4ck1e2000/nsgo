@@ -40,6 +40,29 @@ func (q SearchQuery) Err() error {
 	return err
 }
 
+func (q SearchQuery) literalNeedle() (needle string, asciiFold bool, ok bool) {
+	if q.Text == "" || q.Regexp {
+		return "", false, false
+	}
+	needle = q.Text
+	if !q.Literal {
+		needle = unquote(needle)
+	}
+	if strings.IndexByte(needle, '\r') >= 0 {
+		needle = strings.ReplaceAll(needle, "\r\n", "\n")
+		needle = strings.ReplaceAll(needle, "\r", "\n")
+	}
+	if q.CaseSensitive {
+		return needle, false, true
+	}
+	for i := range len(needle) {
+		if needle[i] >= utf8.RuneSelf {
+			return "", false, false
+		}
+	}
+	return strings.ToLower(needle), true, true
+}
+
 func (q SearchQuery) compile() (*regexp.Regexp, error) {
 	if q.Text == "" {
 		return nil, nil
@@ -50,8 +73,10 @@ func (q SearchQuery) compile() (*regexp.Regexp, error) {
 			expr = unquote(expr)
 		}
 		// Lines end with '\n' only: a pasted "\r\n" still finds the line breaks it was copied from.
-		expr = strings.ReplaceAll(expr, "\r\n", "\n")
-		expr = strings.ReplaceAll(expr, "\r", "\n")
+		if strings.IndexByte(expr, '\r') >= 0 {
+			expr = strings.ReplaceAll(expr, "\r\n", "\n")
+			expr = strings.ReplaceAll(expr, "\r", "\n")
+		}
 		expr = regexp.QuoteMeta(expr)
 	}
 	if !q.CaseSensitive {
@@ -70,12 +95,22 @@ type SearchState struct {
 	Matches []SearchRange
 	Err     error
 
-	re *regexp.Regexp
+	re        *regexp.Regexp
+	literal   string
+	asciiFold bool
+	hasLit    bool
 	// blocks are the document's textblocks in order, holding what each
 	// matched, and scanned how many of them were searched to make this
 	// state rather than taken from the one before.
 	blocks  []searchBlock
 	scanned int
+}
+
+func (st *SearchState) prepare() {
+	st.re, st.Err = st.Query.compile()
+	if st.Err == nil && st.re != nil {
+		st.literal, st.asciiFold, st.hasLit = st.Query.literalNeedle()
+	}
 }
 
 // searchBlock is a textblock's part of a search. Nodes do not change, so it
@@ -96,6 +131,8 @@ type searchBlock struct {
 
 type searchCapture struct {
 	text    string
+	start   int
+	end     int
 	indices []int
 }
 
@@ -128,7 +165,7 @@ func Search(o SearchOptions) Extension {
 						c := *o.InitialRange
 						st.Range = &c
 					}
-					st.re, st.Err = st.Query.compile()
+					st.prepare()
 					if st.re != nil {
 						st.scan(s.Doc, nil)
 					}
@@ -144,9 +181,11 @@ func Search(o SearchOptions) Extension {
 					var known []searchBlock
 					if change != nil {
 						st = *change
-						st.re, st.Err = st.Query.compile()
+						st.prepare()
 					} else {
-						st.Query, st.re, st.Err, known = prev.Query, prev.re, prev.Err, prev.blocks
+						st.Query, st.re, st.Err = prev.Query, prev.re, prev.Err
+						st.literal, st.asciiFold, st.hasLit = prev.literal, prev.asciiFold, prev.hasLit
+						known = prev.blocks
 						if r := prev.Range; r != nil {
 							st.Range = &SearchRange{tr.Mapping.Map(r.From, -1), tr.Mapping.Map(r.To, 1)}
 						}
@@ -298,9 +337,14 @@ func (st *SearchState) scan(doc *Node, known []searchBlock) {
 	for tail < len(known)-head && tail < len(st.blocks)-head && known[len(known)-1-tail].node == st.blocks[len(st.blocks)-1-tail].node {
 		tail++
 	}
-	moved := make(map[*Node]int, len(known)-head-tail)
-	for i := head; i < len(known)-tail; i++ {
-		moved[known[i].node] = i
+	var moved map[*Node]int
+	midKnown := len(known) - head - tail
+	midNew := len(st.blocks) - head - tail
+	if midKnown > 1 && midNew > 0 {
+		moved = make(map[*Node]int, midKnown)
+		for i := head; i < len(known)-tail; i++ {
+			moved[known[i].node] = i
+		}
 	}
 	total := 0
 	for i := range st.blocks {
@@ -310,8 +354,12 @@ func (st *SearchState) scan(doc *Node, known []searchBlock) {
 		case i < head:
 		case i >= len(st.blocks)-tail:
 			was = i - len(st.blocks) + len(known)
-		default:
+		case midKnown == 1 && known[head].node == b.node:
+			was = head
+		case moved != nil:
 			was, ok = moved[b.node]
+		default:
+			ok = false
 		}
 		if ok && known[was].from == b.from && known[was].to == b.to {
 			b.matches, b.captures = known[was].matches, known[was].captures
@@ -331,15 +379,24 @@ func (st *SearchState) scan(doc *Node, known []searchBlock) {
 }
 
 func (st *SearchState) scanBlock(b *searchBlock) {
+	kids := b.node.Content.Content
+	if len(kids) == 0 {
+		return
+	}
+	if len(kids) == 1 && kids[0].IsText() {
+		st.scanRun(b, kids[0].Text, 0)
+		return
+	}
 	var text strings.Builder
 	start := 0
-	for _, child := range b.node.Content.Content {
+	for _, child := range kids {
 		if child.IsText() {
 			text.WriteString(child.Text)
 			continue
 		}
-		st.scanRun(b, text.String(), start)
-		start += utf16Len(text.String()) + child.NodeSize()
+		s := text.String()
+		st.scanRun(b, s, start)
+		start += utf16Len(s) + child.NodeSize()
 		text.Reset()
 	}
 	st.scanRun(b, text.String(), start)
@@ -409,6 +466,9 @@ func expandReplacement(replace string, groups []string) string {
 }
 
 func (c searchCapture) groups() []string {
+	if c.indices == nil {
+		return []string{c.text[c.start:c.end]}
+	}
 	groups := make([]string, 1+(len(c.indices)-2)/2)
 	groups[0] = c.text[c.indices[0]:c.indices[1]]
 	for i := 2; i < len(c.indices); i += 2 {
@@ -444,15 +504,103 @@ func isWord(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Other_Alphabetic, r)
 }
 
+func isASCIIString(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// indexASCIILower finds the first occurrence of lowercase ASCII needle in
+// ASCII haystack s, case-insensitively.
+func indexASCIILower(s, needle string) int {
+	n := len(needle)
+	if n == 0 {
+		return 0
+	}
+	limit := len(s) - n
+	if limit < 0 {
+		return -1
+	}
+	c0 := needle[0]
+	var c0Alt byte
+	if c0 >= 'a' && c0 <= 'z' {
+		c0Alt = c0 - ('a' - 'A')
+	} else {
+		c0Alt = c0
+	}
+	for i := 0; i <= limit; i++ {
+		b := s[i]
+		if b != c0 && b != c0Alt {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			sb := s[i+j]
+			if sb >= 'A' && sb <= 'Z' {
+				sb += 'a' - 'A'
+			}
+			if sb != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
 // scanRun searches text, a run of b's text from start in its content.
 func (st *SearchState) scanRun(b *searchBlock, text string, start int) {
-	if text == "" || b.to < start || b.from > b.to || b.from > start+utf16Len(text) {
+	if text == "" || b.to < start || b.from > b.to {
+		return
+	}
+	textLen := utf16Len(text)
+	if b.from > start+textLen {
 		return
 	}
 	// Start the scan inside the scope so an earlier match cannot hide one overlapping the boundary. Keep the surrounding text for whole-word checks.
 	left, right := byteAt(text, b.from-start), byteAt(text, b.to-start)
 	start += utf16Len(text[:left])
 	run := text[left:right]
+	if st.hasLit && (!st.asciiFold || isASCIIString(run)) {
+		needle := st.literal
+		nlen := len(needle)
+		if nlen > 0 {
+			prev := 0
+			off := 0
+			for off <= len(run)-nlen {
+				var rel int
+				if st.asciiFold {
+					rel = indexASCIILower(run[off:], needle)
+				} else {
+					rel = strings.Index(run[off:], needle)
+				}
+				if rel < 0 {
+					break
+				}
+				m0 := off + rel
+				m1 := m0 + nlen
+				from := start + utf16Len(run[prev:m0])
+				to := from + utf16Len(run[m0:m1])
+				start, prev = to, m1
+				off = m1
+				if from < b.from || to > b.to {
+					continue
+				}
+				if st.Query.WholeWord && !isWholeWord(text, left+m0, left+m1) {
+					continue
+				}
+				b.matches = append(b.matches, SearchRange{from, to})
+				b.captures = append(b.captures, searchCapture{text: run, start: m0, end: m1})
+			}
+			return
+		}
+	}
 	// Advance through each byte once to translate regexp offsets to document positions.
 	prev := 0
 	for _, m := range st.re.FindAllStringSubmatchIndex(run, -1) {
@@ -466,7 +614,7 @@ func (st *SearchState) scanRun(b *searchBlock, text string, start int) {
 			continue
 		}
 		b.matches = append(b.matches, SearchRange{from, to})
-		b.captures = append(b.captures, searchCapture{run, m})
+		b.captures = append(b.captures, searchCapture{text: run, indices: m})
 	}
 }
 

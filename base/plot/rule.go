@@ -136,11 +136,11 @@ func (r Rule) Render(cx *core.Scope) core.Node {
 	// Its rows' ends, which Motion.Update moves.
 	moves := newValueMoves(cx, plot, func() (valuePose, bool) {
 		all := spans.Get()
-		rows := make([][]float64, len(all))
+		data := make([]float64, len(all)*2)
 		for row, s := range all {
-			rows[row] = []float64{s[0], s[1]}
+			data[row*2], data[row*2+1] = s[0], s[1]
 		}
-		return valuePose{rows: rows}, true
+		return valuePose{stride: 2, data: data}, true
 	})
 	geometry := core.NewMemoFunc(cx, func() *ruleGeometry {
 		m := moves.now()
@@ -182,11 +182,13 @@ func (r Rule) Render(cx *core.Scope) core.Node {
 		if m.moving {
 			was = m.from.match(m.to)
 		}
-		for row, s := range m.to.rows {
+		nRows := m.to.numRows()
+		g.stems = make([]ruleStem, 0, nRows)
+		for row := range nRows {
 			if row >= len(places) || math.IsNaN(float64(places[row])) {
 				continue
 			}
-			from, to, ok := ends(s)
+			from, to, ok := ends(m.to.row(row))
 			if !ok {
 				continue
 			}
@@ -194,7 +196,7 @@ func (r Rule) Render(cx *core.Scope) core.Node {
 			if was != nil {
 				stem.was = [2]float32{from, from}
 				if i := was(row); i >= 0 {
-					if a, b, ok := ends(m.from.rows[i]); ok {
+					if a, b, ok := ends(m.from.row(i)); ok {
 						stem.was = [2]float32{a, b}
 					}
 				}

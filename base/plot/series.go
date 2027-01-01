@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"math"
 	"slices"
-	"sort"
 	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -150,99 +149,255 @@ func newRowIndex(xs []float32) rowIndex {
 	return rowIndex{xs: xs, order: xUnsorted, sorted: entries}
 }
 
-func nearestByX(n int, xAt func(int) float32, order xOrder, sorted []xEntry, at float32) int {
-	if math.IsNaN(float64(at)) {
+func nearestUnsorted(sorted []xEntry, at float32) int {
+	m := len(sorted)
+	if m == 0 {
 		return -1
 	}
-	dist := func(v float32) float64 { return math.Abs(float64(v - at)) }
-	switch order {
-	case xAscending:
-		if n == 0 {
-			return -1
+	lo, hi := 0, m
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if sorted[mid].x < at {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
-		k := sort.Search(n, func(i int) bool { return xAt(i) >= at })
+	}
+	k := lo
+	bestDist := math.Inf(1)
+	if k > 0 {
+		d := math.Abs(float64(sorted[k-1].x - at))
+		if d < bestDist {
+			bestDist = d
+		}
+	}
+	if k < m {
+		d := math.Abs(float64(sorted[k].x - at))
+		if d < bestDist {
+			bestDist = d
+		}
+	}
+	bestIdx := -1
+	for j := k - 1; j >= 0 && math.Abs(float64(sorted[j].x-at)) == bestDist; {
+		xv := sorted[j].x
+		l, r := 0, j+1
+		for l < r {
+			mid := int(uint(l+r) >> 1)
+			if sorted[mid].x < xv {
+				l = mid + 1
+			} else {
+				r = mid
+			}
+		}
+		if bestIdx < 0 || sorted[l].index < bestIdx {
+			bestIdx = sorted[l].index
+		}
+		j = l - 1
+	}
+	for j := k; j < m && math.Abs(float64(sorted[j].x-at)) == bestDist; {
+		xv := sorted[j].x
+		if bestIdx < 0 || sorted[j].index < bestIdx {
+			bestIdx = sorted[j].index
+		}
+		l, r := 0, m-j
+		for l < r {
+			mid := int(uint(l+r) >> 1)
+			if sorted[j+mid].x <= xv {
+				l = mid + 1
+			} else {
+				r = mid
+			}
+		}
+		j += l
+	}
+	return bestIdx
+}
+
+func (p pointIndex) near(at float32) (core.Point, bool) {
+	pts := p.points
+	n := len(pts)
+	if n == 0 || math.IsNaN(float64(at)) {
+		return core.Point{}, false
+	}
+	var idx int
+	switch p.order {
+	case xAscending:
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if float32(pts[mid].X) < at {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		k := lo
 		lIdx, rIdx := -1, -1
 		lDist, rDist := math.Inf(1), math.Inf(1)
 		if k > 0 {
-			lDist = dist(xAt(k - 1))
-			lIdx = sort.Search(k, func(i int) bool { return dist(xAt(i)) <= lDist })
+			xv := float32(pts[k-1].X)
+			lDist = math.Abs(float64(xv - at))
+			if k == 1 || float32(pts[k-2].X) != xv {
+				lIdx = k - 1
+			} else {
+				l, r := 0, k-1
+				for l < r {
+					mid := int(uint(l+r) >> 1)
+					if float32(pts[mid].X) < xv {
+						l = mid + 1
+					} else {
+						r = mid
+					}
+				}
+				lIdx = l
+			}
 		}
 		if k < n {
 			rIdx = k
-			rDist = dist(xAt(k))
+			rDist = math.Abs(float64(float32(pts[k].X) - at))
+		}
+		if lIdx >= 0 && (rIdx < 0 || lDist <= rDist) {
+			idx = lIdx
+		} else {
+			idx = rIdx
+		}
+	case xDescending:
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if float32(pts[mid].X) > at {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		k := lo
+		lIdx, rIdx := -1, -1
+		lDist, rDist := math.Inf(1), math.Inf(1)
+		if k > 0 {
+			xv := float32(pts[k-1].X)
+			lDist = math.Abs(float64(xv - at))
+			if k == 1 || float32(pts[k-2].X) != xv {
+				lIdx = k - 1
+			} else {
+				l, r := 0, k-1
+				for l < r {
+					mid := int(uint(l+r) >> 1)
+					if float32(pts[mid].X) > xv {
+						l = mid + 1
+					} else {
+						r = mid
+					}
+				}
+				lIdx = l
+			}
+		}
+		if k < n {
+			rIdx = k
+			rDist = math.Abs(float64(float32(pts[k].X) - at))
+		}
+		if lIdx >= 0 && (rIdx < 0 || lDist <= rDist) {
+			idx = lIdx
+		} else {
+			idx = rIdx
+		}
+	default:
+		idx = nearestUnsorted(p.sorted, at)
+	}
+	if idx < 0 {
+		return core.Point{}, false
+	}
+	return pts[idx], true
+}
+
+func (r rowIndex) near(at float32) int {
+	xs := r.xs
+	n := len(xs)
+	if n == 0 || math.IsNaN(float64(at)) {
+		return -1
+	}
+	switch r.order {
+	case xAscending:
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if xs[mid] < at {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		k := lo
+		lIdx, rIdx := -1, -1
+		lDist, rDist := math.Inf(1), math.Inf(1)
+		if k > 0 {
+			xv := xs[k-1]
+			lDist = math.Abs(float64(xv - at))
+			if k == 1 || xs[k-2] != xv {
+				lIdx = k - 1
+			} else {
+				l, hi2 := 0, k-1
+				for l < hi2 {
+					mid := int(uint(l+hi2) >> 1)
+					if xs[mid] < xv {
+						l = mid + 1
+					} else {
+						hi2 = mid
+					}
+				}
+				lIdx = l
+			}
+		}
+		if k < n {
+			rIdx = k
+			rDist = math.Abs(float64(xs[k] - at))
 		}
 		if lIdx >= 0 && (rIdx < 0 || lDist <= rDist) {
 			return lIdx
 		}
 		return rIdx
 	case xDescending:
-		if n == 0 {
-			return -1
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if xs[mid] > at {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
 		}
-		k := sort.Search(n, func(i int) bool { return xAt(i) <= at })
+		k := lo
 		lIdx, rIdx := -1, -1
 		lDist, rDist := math.Inf(1), math.Inf(1)
 		if k > 0 {
-			lDist = dist(xAt(k - 1))
-			lIdx = sort.Search(k, func(i int) bool { return dist(xAt(i)) <= lDist })
+			xv := xs[k-1]
+			lDist = math.Abs(float64(xv - at))
+			if k == 1 || xs[k-2] != xv {
+				lIdx = k - 1
+			} else {
+				l, hi2 := 0, k-1
+				for l < hi2 {
+					mid := int(uint(l+hi2) >> 1)
+					if xs[mid] > xv {
+						l = mid + 1
+					} else {
+						hi2 = mid
+					}
+				}
+				lIdx = l
+			}
 		}
 		if k < n {
 			rIdx = k
-			rDist = dist(xAt(k))
+			rDist = math.Abs(float64(xs[k] - at))
 		}
 		if lIdx >= 0 && (rIdx < 0 || lDist <= rDist) {
 			return lIdx
 		}
 		return rIdx
 	default:
-		m := len(sorted)
-		if m == 0 {
-			return -1
-		}
-		k := sort.Search(m, func(i int) bool { return sorted[i].x >= at })
-		bestDist := math.Inf(1)
-		if k > 0 {
-			bestDist = min(bestDist, dist(sorted[k-1].x))
-		}
-		if k < m {
-			bestDist = min(bestDist, dist(sorted[k].x))
-		}
-		bestIdx := -1
-		for j := k - 1; j >= 0 && dist(sorted[j].x) == bestDist; {
-			xv := sorted[j].x
-			lo := sort.Search(j+1, func(i int) bool { return sorted[i].x >= xv })
-			if bestIdx < 0 || sorted[lo].index < bestIdx {
-				bestIdx = sorted[lo].index
-			}
-			j = lo - 1
-		}
-		for j := k; j < m && dist(sorted[j].x) == bestDist; {
-			xv := sorted[j].x
-			if bestIdx < 0 || sorted[j].index < bestIdx {
-				bestIdx = sorted[j].index
-			}
-			j += sort.Search(m-j, func(off int) bool { return sorted[j+off].x > xv })
-		}
-		return bestIdx
+		return nearestUnsorted(r.sorted, at)
 	}
-}
-
-func (p pointIndex) near(at float32) (core.Point, bool) {
-	if len(p.points) == 0 {
-		return core.Point{}, false
-	}
-	i := nearestByX(len(p.points), func(k int) float32 { return float32(p.points[k].X) }, p.order, p.sorted, at)
-	if i < 0 {
-		return core.Point{}, false
-	}
-	return p.points[i], true
-}
-
-func (r rowIndex) near(at float32) int {
-	if len(r.xs) == 0 {
-		return -1
-	}
-	return nearestByX(len(r.xs), func(k int) float32 { return r.xs[k] }, r.order, r.sorted, at)
 }
 
 // near is the mark's point nearest to x along the x axis.
@@ -308,7 +463,11 @@ func newSeries(cx *core.Scope, plot *plotState, x, y, low func() []float64, scal
 		if low != nil {
 			lows = low()
 		}
-		e := edges{top: make([]core.Point, 0, len(values))}
+		capN := min(len(values), len(at))
+		e := edges{top: make([]core.Point, 0, capN)}
+		if low != nil {
+			e.bottom = make([]core.Point, 0, min(capN, len(lows)))
+		}
 		for i, v := range values {
 			if i >= len(at) {
 				break
@@ -337,7 +496,7 @@ func newSeries(cx *core.Scope, plot *plotState, x, y, low func() []float64, scal
 		if low != nil {
 			lows = low()
 		}
-		p := valuePose{rows: make([][]float64, len(values))}
+		p := valuePose{stride: 2, data: make([]float64, len(values)*2)}
 		// Rows placed by an x of their own, the mark's or the plot's, move
 		// to the row of the same x: a window that slides on keeps its points.
 		keyed := x
@@ -347,24 +506,26 @@ func newSeries(cx *core.Scope, plot *plotState, x, y, low func() []float64, scal
 		if keyed != nil {
 			own := keyed()
 			p.keys = make([]float64, len(values))
-			for i := range p.keys {
-				p.keys[i] = math.NaN()
-				if i < len(own) {
-					p.keys[i] = own[i]
-				}
+			copyN := min(len(values), len(own))
+			copy(p.keys[:copyN], own[:copyN])
+			nan := math.NaN()
+			for i := copyN; i < len(p.keys); i++ {
+				p.keys[i] = nan
 			}
 		}
+		nan := math.NaN()
 		for i, v := range values {
-			l := math.NaN()
+			l := nan
 			if i < len(lows) {
 				l = lows[i]
 			}
-			p.rows[i] = []float64{v, l}
+			p.data[i*2] = v
+			p.data[i*2+1] = l
 		}
 		return p, true
 	})
-	// The points of a pose of its rows, and the row of each.
-	place := func(p valuePose) (top, bottom []core.Point, rows []int) {
+	// The points of a pose of its rows, and optionally the row index of each.
+	place := func(p valuePose, needRows bool) (top, bottom []core.Point, rows []int) {
 		var at []float32
 		if p.keys != nil {
 			at = plot.xMap.Get().ticks(len(p.keys), p.keys)
@@ -372,23 +533,35 @@ func newSeries(cx *core.Scope, plot *plotState, x, y, low func() []float64, scal
 			at = plot.xs.Get()
 		}
 		yMap := plot.yMapOf(scale)
-		for i, r := range p.rows {
-			if i >= len(at) || math.IsNaN(float64(at[i])) {
+		n := min(p.numRows(), len(at))
+		if n > 0 {
+			top = make([]core.Point, 0, n)
+			if low != nil {
+				bottom = make([]core.Point, 0, n)
+			}
+			if needRows {
+				rows = make([]int, 0, n)
+			}
+		}
+		for i := range n {
+			if math.IsNaN(float64(at[i])) {
 				continue
 			}
-			py, ok := yMap.tick(r[0])
+			py, ok := yMap.tick(p.data[i*2])
 			if !ok {
 				continue
 			}
 			if low != nil {
-				y0, ok := yMap.tick(r[1])
+				y0, ok := yMap.tick(p.data[i*2+1])
 				if !ok {
 					continue
 				}
 				bottom = append(bottom, core.Point{X: core.Points(at[i]), Y: core.Points(y0)})
 			}
 			top = append(top, core.Point{X: core.Points(at[i]), Y: core.Points(py)})
-			rows = append(rows, i)
+			if needRows {
+				rows = append(rows, i)
+			}
 		}
 		return top, bottom, rows
 	}
@@ -397,12 +570,12 @@ func newSeries(cx *core.Scope, plot *plotState, x, y, low func() []float64, scal
 		if !m.has {
 			return seriesEdges{}
 		}
-		top, bottom, rows := place(m.to)
+		top, bottom, rows := place(m.to, m.moving)
 		e := seriesEdges{top: top, bottom: bottom, wasTop: top, wasBottom: bottom}
 		if !m.moving {
 			return e
 		}
-		wasTop, wasBottom, wasRows := place(m.from)
+		wasTop, wasBottom, wasRows := place(m.from, true)
 		of := make(map[int]int, len(wasRows))
 		for k, r := range wasRows {
 			of[r] = k
@@ -417,10 +590,12 @@ func newSeries(cx *core.Scope, plot *plotState, x, y, low func() []float64, scal
 			if low != nil {
 				e.wasBottom[k] = bottom[k]
 			}
-			if k2, ok := of[match(r)]; ok && match(r) >= 0 {
-				e.wasTop[k] = wasTop[k2]
-				if low != nil {
-					e.wasBottom[k] = wasBottom[k2]
+			if mr := match(r); mr >= 0 {
+				if k2, ok := of[mr]; ok {
+					e.wasTop[k] = wasTop[k2]
+					if low != nil {
+						e.wasBottom[k] = wasBottom[k2]
+					}
 				}
 			}
 		}

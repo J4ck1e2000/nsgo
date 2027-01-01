@@ -285,6 +285,59 @@ func TestEndlessTransitionsHoldAStepForTheLimit(t *testing.T) {
 	if took := app.Clock.Now().Sub(began); took < settleLimit || took > settleLimit+2*driver.FrameInterval {
 		t.Fatalf("the step took %v of the clock, want the %v limit", took, settleLimit)
 	}
+	// Known not to end, they do not hold the next step before it acts as well.
+	began = app.Clock.Now()
+	app.Hover("id:pulse")
+	if took := app.Clock.Now().Sub(began); took > settleLimit+2*driver.FrameInterval {
+		t.Fatalf("the step after took %v of the clock, want the %v limit", took, settleLimit)
+	}
+}
+
+// A transition started between steps ends before the next step acts, in an app that also moves and asks for frames without end.
+func TestAStepEndsTransitionsStartedBetweenStepsFirst(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		var faded *core.Signal[bool]
+		ended, endedAtHover := false, false
+		opts := []Option{}
+		if manual {
+			opts = append(opts, ManualFrames())
+		}
+		app := Start(t, func(cx *core.Scope) core.Node {
+			faded = core.NewSignal(cx, false)
+			var frame func()
+			frame = func() { cx.RequestAnimationFrame(func(time.Time) { frame() }) }
+			frame()
+			spin := core.Style{Animation: core.KeyframeAnimation{Keyframes: core.KeyframesSpin, Duration: time.Second}}
+			return core.View{Children: []core.Node{
+				core.View{Style: spin},
+				core.View{TestID: "other", Style: core.Style{Width: core.Pt(40), Height: core.Pt(40)}, OnMouseEnter: func(core.MouseEvent) { endedAtHover = ended }},
+				core.View{OnTransitionEnd: func() { ended = true }, StyleFunc: fading(faded, 0, 200*time.Millisecond)},
+			}}
+		}, opts...)
+		for _, change := range []func(){
+			func() { app.Post(func() { faded.Set(true) }) },
+			func() { faded.Set(false) },
+		} {
+			ended, endedAtHover = false, false
+			change()
+			began := app.Clock.Now()
+			app.Hover("id:other")
+			took := app.Clock.Now().Sub(began)
+			if manual {
+				if ended || took != 0 {
+					t.Fatalf("with ManualFrames a step took %v of the clock (transition ended: %v), want none", took, ended)
+				}
+				break
+			}
+			if !endedAtHover {
+				t.Fatal("the step acted before the transition ended")
+			}
+			if took > 200*time.Millisecond+3*driver.FrameInterval {
+				t.Fatalf("the step took %v of the clock for a 200ms transition", took)
+			}
+			app.HoverOut()
+		}
+	}
 }
 
 // A view removed while its transition runs holds the step no longer.
@@ -792,12 +845,14 @@ func TestWebCommandsRecordAppActions(t *testing.T) {
 		ref.InjectJavaScript("document.title")
 		ref.SendInput(input)
 		ref.Load(source)
+		ref.TrustCertificate("localhost", []byte{1})
 	})
 	app.Settle()
 	commands := app.Find("id:web").WebCommands
 	want := []WebCommandKind{
 		WebReload, WebGoBack, WebGoForward, WebStopLoading,
 		WebPostMessage, WebInjectJavaScript, WebSendInput, WebLoad,
+		WebTrustCertificate,
 	}
 	if len(commands) != len(want) {
 		t.Fatalf("recorded %d commands, want %d", len(commands), len(want))

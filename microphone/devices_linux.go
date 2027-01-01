@@ -3,13 +3,17 @@
 package microphone
 
 import (
+	"errors"
 	"runtime"
 	"structs"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+
+	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 const (
@@ -172,30 +176,51 @@ func cString(p *byte) string {
 	return ""
 }
 
-// systemDevices lists real PulseAudio (or PipeWire-Pulse) capture sources,
-// excluding sink monitors, and marks the server's default source.
+// devicesWait bounds how long a list of the inputs may take, on the same grounds as the outputs' (audioDevicesWait in internal/platform/linux): it opens no device, so it needs only the server's own time.
+const devicesWait = 3 * time.Second
+
+var pulseInputs = &syswait.List[Device]{What: "microphone: the sound server", Limit: devicesWait, Query: pulseSources}
+
+var errNoPulse = errors.New("microphone: no PulseAudio server")
+
+// systemDevices lists the inputs, the last ones known while the sound server does not answer; watchers hear once it does.
 func systemDevices() []Device {
+	devices, _ := pulseInputs.Get(syswait.Quitting(), nil, func() {
+		if !reachable() {
+			devicesChanged()
+		}
+	})
+	return devices
+}
+
+// hasDevice leaves the question to opening the input, which asks it within captureWait.
+func hasDevice(string) bool { return true }
+
+// pulseSources lists real PulseAudio (or PipeWire-Pulse) capture sources,
+// excluding sink monitors, and marks the server's default source. It waits for
+// the server without a limit, which its callers set.
+func pulseSources() ([]Device, error) {
 	if !loadPulseDeviceOps() {
-		return nil
+		return nil, errNoPulse
 	}
 	ops := pulseLib.ops
 	dops := pulseDeviceLib.ops
 
 	ml := ops.mainloopNew()
 	if ml == 0 {
-		return nil
+		return nil, errNoPulse
 	}
 	api := ops.mainloopGetAPI(ml)
 	if api == 0 {
 		ops.mainloopFree(ml)
-		return nil
+		return nil, errNoPulse
 	}
 	appName := []byte("nsgo\x00")
 	ctx := ops.contextNew(api, &appName[0])
 	runtime.KeepAlive(appName)
 	if ctx == 0 {
 		ops.mainloopFree(ml)
-		return nil
+		return nil, errNoPulse
 	}
 	ops.contextSetStateCallback(ctx, ops.notifyCB, ml)
 	ops.mainloopLock(ml)
@@ -204,7 +229,7 @@ func systemDevices() []Device {
 		ops.contextUnref(ctx)
 		ops.mainloopUnlock(ml)
 		ops.mainloopFree(ml)
-		return nil
+		return nil, errNoPulse
 	}
 	cleanup := func() {
 		ops.contextSetStateCallback(ctx, 0, 0)
@@ -216,7 +241,7 @@ func systemDevices() []Device {
 	}
 	if ops.contextConnect(ctx, nil, paContextNoFlags, 0) < 0 {
 		cleanup()
-		return nil
+		return nil, errNoPulse
 	}
 	for {
 		st := ops.contextGetState(ctx)
@@ -225,7 +250,7 @@ func systemDevices() []Device {
 		}
 		if st == paContextFailed || st == paContextTerminated {
 			cleanup()
-			return nil
+			return nil, errNoPulse
 		}
 		ops.mainloopWait(ml)
 	}
@@ -253,14 +278,18 @@ func systemDevices() []Device {
 	state.done = false
 	waitOp(dops.getSourceInfoList(ctx, dops.sourceInfoListCB, id))
 
+	lost := ops.contextGetState(ctx) != paContextReady
 	cleanup()
+	if lost {
+		return nil, errNoPulse
+	}
 
 	for i := range state.devices {
 		if state.devices[i].ID == state.defaultSource {
 			state.devices[i].Default = true
 		}
 	}
-	return state.devices
+	return state.devices, nil
 }
 
 // watchSystemDevices subscribes to PulseAudio source and server events for the

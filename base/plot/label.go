@@ -55,18 +55,19 @@ func (l Label) Render(cx *core.Scope) core.Node {
 	// The texts' points, which Motion.Update moves.
 	moves := newValueMoves(cx, plot, func() (valuePose, bool) {
 		all := l.Texts()
-		p := valuePose{rows: make([][]float64, len(all))}
+		data := make([]float64, len(all)*2)
 		for i, t := range all {
-			p.rows[i] = []float64{t.X, t.Y}
+			data[i*2], data[i*2+1] = t.X, t.Y
 		}
-		return p, true
+		return valuePose{stride: 2, data: data}, true
 	})
 	at := func(p valuePose, i int) (float32, float32, bool) {
-		if i >= len(p.rows) {
+		if i >= p.numRows() {
 			return 0, 0, false
 		}
-		x, okX := plot.xMap.Get().tick(p.rows[i][0])
-		y, okY := plot.yMapOf(l.Scale).tick(p.rows[i][1])
+		r := p.row(i)
+		x, okX := plot.xMap.Get().tick(r[0])
+		y, okY := plot.yMapOf(l.Scale).tick(r[1])
 		return x, y, okX && okY
 	}
 	// Where text i's point is on the plot, and how it sits there.

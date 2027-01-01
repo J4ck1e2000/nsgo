@@ -5,6 +5,10 @@ public class Resources {
         return new Configuration();
     }
 
+    public android.util.DisplayMetrics getDisplayMetrics() {
+        return new android.util.DisplayMetrics();
+    }
+
     public static class Theme {
         public void applyStyle(int resId, boolean force) {}
     }

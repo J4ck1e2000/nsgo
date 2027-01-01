@@ -3,6 +3,7 @@
 package voice
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 const (
@@ -367,7 +369,27 @@ func platformSupported() bool {
 	return loadPulseVoice() || loadGstVoice()
 }
 
+// openWait bounds how long a session may take to open, checking its devices included. It is what an output gets (OpenWait in internal/platform/pcmoutput), as both ends can be the same sleeping Bluetooth headset.
+const openWait = 8 * time.Second
+
+// platformOpen opens the session, or fails with ErrUnavailable once openWait has passed or the app is to end. A session that opens after that is closed at once.
 func platformOpen(cfg Config, onInterrupt func(error), onRouteChange func(driver.AudioRouteChange)) (voiceBackend, error) {
+	return openWithin(openWait, syswait.Quitting(), func() (voiceBackend, error) { return openLinux(cfg, onInterrupt, onRouteChange) })
+}
+
+func openWithin(limit time.Duration, quitting <-chan struct{}, open func() (voiceBackend, error)) (voiceBackend, error) {
+	s, err := syswait.Within("the sound server", limit, quitting, open, func(s voiceBackend, err error) {
+		if err == nil {
+			s.Close()
+		}
+	})
+	if errors.Is(err, syswait.ErrNoAnswer) || errors.Is(err, syswait.ErrQuitting) {
+		err = fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return s, err
+}
+
+func openLinux(cfg Config, onInterrupt func(error), onRouteChange func(driver.AudioRouteChange)) (voiceBackend, error) {
 	// Validate explicit input/output device names against PulseAudio when set.
 	if (cfg.InputDevice != "" || cfg.OutputDevice != "") && loadPulseVoice() {
 		if err := validatePulseDevices(cfg.InputDevice, cfg.OutputDevice); err != nil {

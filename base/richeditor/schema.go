@@ -16,7 +16,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -345,7 +344,7 @@ func (t *NodeType) compatibleContent(other *NodeType) bool {
 }
 
 func (t *NodeType) computeAttrs(attrs Attrs) Attrs {
-	if attrs == nil && t.defaults != nil {
+	if len(attrs) == 0 && t.defaults != nil {
 		return t.defaults
 	}
 	out, err := computeAttrs(t.attrs, attrs)
@@ -544,9 +543,39 @@ func markSetFrom(marks []*Mark) []*Mark {
 	return set
 }
 
+func attrValEqual(x, y any) bool {
+	if x == nil || y == nil {
+		return x == y
+	}
+	switch a := x.(type) {
+	case string:
+		b, ok := y.(string)
+		return ok && a == b
+	case float64:
+		b, ok := y.(float64)
+		return ok && a == b
+	case bool:
+		b, ok := y.(bool)
+		return ok && a == b
+	case int:
+		b, ok := y.(int)
+		return ok && a == b
+	}
+	return reflect.DeepEqual(x, y)
+}
+
 func attrsEqual(a, b Attrs) bool {
-	if len(a) == 0 && len(b) == 0 {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
 		return true
 	}
-	return maps.EqualFunc(a, b, func(x, y any) bool { return reflect.DeepEqual(x, y) })
+	for k, v := range a {
+		ov, ok := b[k]
+		if !ok || !attrValEqual(v, ov) {
+			return false
+		}
+	}
+	return true
 }

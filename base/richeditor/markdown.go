@@ -26,7 +26,10 @@ var markdownParser = goldmark.New(goldmark.WithExtensions(extension.Table, exten
 // names, keeping what the schema has: task items as taskItem, pipe tables as
 // tables, the first row header cells.
 func ParseMarkdown(s *Schema, source string) (*Node, error) {
-	src := []byte(lineEndings.Replace(source))
+	if strings.IndexByte(source, '\r') >= 0 {
+		source = lineEndings.Replace(source)
+	}
+	src := []byte(source)
 	root := markdownParser.Parser().Parse(text.NewReader(src))
 	m := &mdReader{s: s, src: src}
 	nodes := m.blocks(root)
@@ -190,13 +193,14 @@ func (m *mdReader) siblings(first, end ast.Node) []*Node {
 			out = append(out, m.table(n))
 		}
 	}
-	var kept []*Node
-	for _, n := range out {
-		if n != nil {
-			kept = append(kept, n)
+	n := 0
+	for _, node := range out {
+		if node != nil {
+			out[n] = node
+			n++
 		}
 	}
-	return kept
+	return out[:n]
 }
 
 // splitBlocks makes a textblock of inline content, a block among it, such
@@ -225,9 +229,16 @@ func (m *mdReader) splitBlocks(name string, attrs Attrs, inline []*Node) []*Node
 }
 
 func (m *mdReader) code(n ast.Node, attrs Attrs) *Node {
-	var b bytes.Buffer
-	for i := range n.Lines().Len() {
-		l := n.Lines().At(i)
+	var b strings.Builder
+	lines := n.Lines()
+	total := 0
+	for i := range lines.Len() {
+		l := lines.At(i)
+		total += l.Len()
+	}
+	b.Grow(total)
+	for i := range lines.Len() {
+		l := lines.At(i)
 		b.Write(l.Value(m.src))
 	}
 	body := strings.TrimSuffix(b.String(), "\n")
@@ -365,14 +376,17 @@ func (m *mdReader) inline(parent ast.Node, marks []*Mark) []*Node {
 		case *east.Strikethrough:
 			out = append(out, m.inline(c, m.mark("strike", nil, marks))...)
 		case *ast.CodeSpan:
-			var b bytes.Buffer
+			var b strings.Builder
 			for k := c.FirstChild(); k != nil; k = k.NextSibling() {
 				if t, ok := k.(*ast.Text); ok {
 					b.Write(t.Value(m.src))
 				}
 			}
 			if b.Len() > 0 {
-				code := strings.ReplaceAll(b.String(), "\n", " ")
+				code := b.String()
+				if strings.IndexByte(code, '\n') >= 0 {
+					code = strings.ReplaceAll(code, "\n", " ")
+				}
 				out = append(out, m.s.Text(code, m.mark("code", nil, marks)...))
 			}
 		case *ast.Link:

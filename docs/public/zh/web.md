@@ -16,6 +16,7 @@ nsgo build -target web
 - 严格的内容安全策略也能用：`script-src 'self' 'wasm-unsafe-eval'`，现代浏览器不需要内联样式。
 - 以 `application/wasm` 提供 `.wasm`，预压缩的 `.br` 和 `.gz` 配上对应的 `Content-Encoding`。
 - 当 `resources/` 中没有 `.woff` 或 `.woff2` 字体，且应用的 Go 包中没有出现 `RegisterFont` 时，发布构建会去掉 WOFF/WOFF2 解码器及其 Brotli 字典；此时若仍遇到 WOFF 字体，会返回错误并说明如何保留解码器。用到 `RegisterFont` 或带有插件的应用，解码器放在按需加载的分块中，在首次注册 WOFF 字体时加载；设置 `wasm.split: off` 时则放在主模块中。
+- 在 `nsgo.yaml` 中设置 `web.brotli_quality: 11`，`.br` 和 `.brotli` 副本会压到 Brotli 能达到的最小体积，但发布构建要花更长时间：在一台构建机上，19 MB 的模块压缩后小了 14%（3.90 MB 降到 3.36 MB），但用时是原来的 9 倍，内存从约 105 MB 升到约 460 MB。省略时为质量 8。
 
 ## 标题与链接
 

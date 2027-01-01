@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -104,12 +106,23 @@ func (c *Catalog) ensureSchema() map[string][]Param {
 type Overlay struct {
 	extraLangs []string
 	entries    map[string]map[string]compiledMessage // lang -> key -> compiled
+	matchMu    sync.Mutex
+	matchSnap  atomic.Pointer[overlayMatchSnap]
+}
+
+type overlayMatchSnap struct {
+	cat     *Catalog
+	gen     uint64
+	matched map[string]string
 }
 
 type compiledMessage struct {
 	raw    string
 	text   string
-	format func(lang, hc string, args []any) string
+	nodes  []rtNode
+	estLen int
+	// eval is evalNodes, set only where Merge compiles a message: a call of it from Format would link the date formats and their tables of every locale into apps that merge no translations.
+	eval func(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound float64, hasPound bool)
 }
 
 // Text returns the runtime override for zero-argument key in lang, if one
@@ -136,8 +149,13 @@ func (o *Overlay) Format(lang, hc, key string, args ...any) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if m.format != nil {
-		return m.format(lang, hc, args), true
+	if m.eval != nil {
+		var b strings.Builder
+		if m.estLen > 0 {
+			b.Grow(m.estLen)
+		}
+		m.eval(&b, m.nodes, lang, hc, args, 0, false)
+		return b.String(), true
 	}
 	return m.text, true
 }
@@ -251,9 +269,7 @@ func (c *Catalog) MatchFor(cx *core.Scope, locale string) string {
 	if ov == nil || len(ov.extraLangs) == 0 {
 		return c.Match(locale)
 	}
-	c.mu.RLock()
-	gen := c.langsGen
-	c.mu.RUnlock()
+	gen := c.langsGen.Load()
 	if sc.matchGen != gen || sc.matchLangsVer != lv {
 		sc.matchGen = gen
 		sc.matchLangsVer = lv
@@ -280,7 +296,34 @@ func (c *Catalog) MatchOverlay(o *Overlay, locale string) string {
 	if o == nil || len(o.extraLangs) == 0 {
 		return c.Match(locale)
 	}
-	return cldr.MatchCatalog(c.languagesWith(o), locale)
+	gen := c.langsGen.Load()
+	if snap := o.matchSnap.Load(); snap != nil && snap.cat == c && snap.gen == gen {
+		if lang, ok := snap.matched[locale]; ok {
+			return lang
+		}
+	}
+	lang := cldr.MatchCatalog(c.languagesWith(o), locale)
+	o.matchMu.Lock()
+	snap := o.matchSnap.Load()
+	var next map[string]string
+	if snap != nil && snap.cat == c && snap.gen == gen {
+		if existing, ok := snap.matched[locale]; ok {
+			o.matchMu.Unlock()
+			return existing
+		}
+		if len(snap.matched) < 64 {
+			next = make(map[string]string, len(snap.matched)+1)
+			maps.Copy(next, snap.matched)
+		}
+	} else {
+		next = make(map[string]string, 4)
+	}
+	if next != nil {
+		next[locale] = lang
+		o.matchSnap.Store(&overlayMatchSnap{cat: c, gen: gen, matched: next})
+	}
+	o.matchMu.Unlock()
+	return lang
 }
 
 // Merge merges partial ICU MessageFormat translations for lang into c on
@@ -431,12 +474,10 @@ func compileRuntimeMessage(key, raw string, params []Param) (compiledMessage, er
 	}
 	nodes := compileNodes(parts, paramIndex, params)
 	return compiledMessage{
-		raw: raw,
-		format: func(lang, hc string, args []any) string {
-			var b strings.Builder
-			evalNodes(&b, nodes, lang, hc, args, nil)
-			return b.String()
-		},
+		raw:    raw,
+		nodes:  nodes,
+		estLen: estimateNodesLen(nodes),
+		eval:   evalNodes,
 	}, nil
 }
 
@@ -446,21 +487,34 @@ type rtText string
 
 type rtPound struct{}
 
+type rtArgMode uint8
+
+const (
+	rtArgString rtArgMode = iota
+	rtArgAny
+	rtArgNumber
+	rtArgInteger
+	rtArgPercent
+	rtArgNumberSkeleton
+	rtArgTime
+)
+
 type rtArg struct {
 	index    int
-	kind     ParamKind
-	style    string
-	skel     string
+	mode     rtArgMode
+	numOpts  NumberOptions
 	dateOpts DateOptions
 }
 
 type rtChoice struct {
-	index  int
-	kind   string
-	offset float64
-	exact  []rtExactCase
-	cases  []rtNamedCase
-	other  []rtNode
+	index       int
+	kind        string
+	offset      float64
+	exact       []rtExactCase
+	cases       []rtNamedCase
+	pluralCases [6][]rtNode
+	hasPlural   [6]bool
+	other       []rtNode
 }
 
 type rtExactCase struct {
@@ -471,6 +525,49 @@ type rtExactCase struct {
 type rtNamedCase struct {
 	key   string
 	nodes []rtNode
+}
+
+func parsePluralCategory(key string) (Category, bool) {
+	switch key {
+	case "other":
+		return Other, true
+	case "zero":
+		return Zero, true
+	case "one":
+		return One, true
+	case "two":
+		return Two, true
+	case "few":
+		return Few, true
+	case "many":
+		return Many, true
+	default:
+		return Other, false
+	}
+}
+
+func estimateNodesLen(nodes []rtNode) int {
+	total := 0
+	for _, n := range nodes {
+		switch n := n.(type) {
+		case rtText:
+			total += len(n)
+		case rtPound:
+			total += 4
+		case rtArg:
+			total += 8
+		case rtChoice:
+			best := estimateNodesLen(n.other)
+			for _, c := range n.exact {
+				best = max(best, estimateNodesLen(c.nodes))
+			}
+			for _, c := range n.cases {
+				best = max(best, estimateNodesLen(c.nodes))
+			}
+			total += best
+		}
+	}
+	return total
 }
 
 func compileNodes(parts []icumsg.Part, paramIndex map[string]int, params []Param) []rtNode {
@@ -484,11 +581,24 @@ func compileNodes(parts []icumsg.Part, paramIndex map[string]int, params []Param
 		case icumsg.Arg:
 			idx := paramIndex[part.Name]
 			kind := params[idx].Kind
-			n := rtArg{index: idx, kind: kind, style: part.Style}
-			if kind == ParamTime {
+			n := rtArg{index: idx}
+			switch {
+			case kind == ParamTime:
+				n.mode = rtArgTime
 				n.dateOpts = runtimeDateOptions(part)
-			} else if skel, ok := strings.CutPrefix(part.Style, "::"); ok {
-				n.skel = strings.TrimSpace(skel)
+			case part.Style == "integer":
+				n.mode = rtArgInteger
+			case part.Style == "percent":
+				n.mode = rtArgPercent
+			case strings.HasPrefix(part.Style, "::"):
+				n.mode = rtArgNumberSkeleton
+				n.numOpts = parseNumberSkeleton(strings.TrimSpace(part.Style[2:]))
+			case kind == ParamInt || kind == ParamFloat:
+				n.mode = rtArgNumber
+			case kind == ParamAny:
+				n.mode = rtArgAny
+			default:
+				n.mode = rtArgString
 			}
 			nodes = append(nodes, n)
 		case icumsg.Choice:
@@ -501,6 +611,12 @@ func compileNodes(parts []icumsg.Part, paramIndex map[string]int, params []Param
 				} else if part.Kind != "select" && strings.HasPrefix(c.Key, "=") {
 					val, _ := strconv.ParseFloat(c.Key[1:], 64)
 					ch.exact = append(ch.exact, rtExactCase{val: val, nodes: cn})
+				} else if part.Kind != "select" {
+					if cat, ok := parsePluralCategory(c.Key); ok {
+						ch.pluralCases[cat] = cn
+						ch.hasPlural[cat] = true
+					}
+					ch.cases = append(ch.cases, rtNamedCase{key: c.Key, nodes: cn})
 				} else {
 					ch.cases = append(ch.cases, rtNamedCase{key: c.Key, nodes: cn})
 				}
@@ -536,36 +652,36 @@ func runtimeDateOptions(a icumsg.Arg) DateOptions {
 	}
 }
 
-func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound *float64) {
+func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound float64, hasPound bool) {
 	for _, n := range nodes {
 		switch n := n.(type) {
 		case rtText:
 			b.WriteString(string(n))
 		case rtPound:
-			if pound != nil {
-				b.WriteString(FormatNumber(lang, *pound))
+			if hasPound {
+				b.WriteString(FormatNumber(lang, pound))
 			}
 		case rtArg:
 			var v any
 			if n.index < len(args) {
 				v = args[n.index]
 			}
-			switch {
-			case n.kind == ParamTime:
+			switch n.mode {
+			case rtArgTime:
 				dl := lang
 				if hc != "" && !strings.Contains(lang, "-u-") {
 					dl = lang + "-u-hc-" + hc
 				}
 				b.WriteString(FormatDate(dl, asTime(v), n.dateOpts))
-			case n.style == "integer":
+			case rtArgInteger:
 				b.WriteString(FormatInteger(lang, asFloat(v)))
-			case n.style == "percent":
+			case rtArgPercent:
 				b.WriteString(FormatPercent(lang, asFloat(v)))
-			case strings.HasPrefix(n.style, "::"):
-				b.WriteString(FormatNumberSkeleton(lang, asFloat(v), n.skel))
-			case n.kind == ParamInt || n.kind == ParamFloat:
+			case rtArgNumberSkeleton:
+				b.WriteString(FormatNumberWith(lang, asFloat(v), n.numOpts))
+			case rtArgNumber:
 				b.WriteString(FormatNumber(lang, asFloat(v)))
-			case n.kind == ParamAny:
+			case rtArgAny:
 				b.WriteString(fmt.Sprint(v))
 			default:
 				b.WriteString(asString(v))
@@ -584,7 +700,7 @@ func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, 
 						break
 					}
 				}
-				evalNodes(b, chosen, lang, hc, args, pound)
+				evalNodes(b, chosen, lang, hc, args, pound, hasPound)
 				continue
 			}
 			raw := asFloat(v)
@@ -592,7 +708,7 @@ func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, 
 			matched := false
 			for _, c := range n.exact {
 				if raw == c.val {
-					evalNodes(b, c.nodes, lang, hc, args, &adj)
+					evalNodes(b, c.nodes, lang, hc, args, adj, true)
 					matched = true
 					break
 				}
@@ -600,20 +716,17 @@ func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, 
 			if matched {
 				continue
 			}
-			var cat string
+			var cat Category
 			if n.kind == "selectordinal" {
-				cat = Ordinal(lang, adj).String()
+				cat = Ordinal(lang, adj)
 			} else {
-				cat = Cardinal(lang, adj).String()
+				cat = Cardinal(lang, adj)
 			}
 			chosen := n.other
-			for _, c := range n.cases {
-				if c.key == cat {
-					chosen = c.nodes
-					break
-				}
+			if n.hasPlural[cat] {
+				chosen = n.pluralCases[cat]
 			}
-			evalNodes(b, chosen, lang, hc, args, &adj)
+			evalNodes(b, chosen, lang, hc, args, adj, true)
 		}
 	}
 }

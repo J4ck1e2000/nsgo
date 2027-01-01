@@ -1,11 +1,9 @@
 package plot
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/base/internal/parts"
 	"github.com/nsgo-dev/nsgo/core"
@@ -115,7 +113,11 @@ func labelInsets(heights, shares []labelMeasure, height float32) [2]float32 {
 	for _, h := range heights {
 		tallest = max(tallest, h.v)
 	}
-	pairs := make([]pair, 0, len(shares))
+	var pairsBuf [16]pair
+	pairs := pairsBuf[:0]
+	if len(shares) > len(pairsBuf) {
+		pairs = make([]pair, 0, len(shares))
+	}
 	for _, s := range shares {
 		height := tallest
 		for _, h := range heights {
@@ -547,10 +549,11 @@ func (s scaleTicks) ticks(count int, values []float64, given bool) tickSet {
 			c = defaultTicks
 		}
 		if !given {
-			return tickSet{linearTicks(lo, hi, c), tickPrecision(lo, hi, c)}
+			vals, prec := linearTicksAndPrecision(lo, hi, c)
+			return tickSet{vals, prec}
 		}
 		slack := (hi - lo) * 1e-9
-		var out []float64
+		out := make([]float64, 0, len(values))
 		for _, v := range values {
 			if v >= lo-slack && v <= hi+slack {
 				out = append(out, v)
@@ -558,7 +561,7 @@ func (s scaleTicks) ticks(count int, values []float64, given bool) tickSet {
 		}
 		return tickSet{out, tickPrecision(lo, hi, c)}
 	case given:
-		var out []float64
+		out := make([]float64, 0, len(values))
 		for _, v := range values {
 			if v >= 0 && v <= float64(s.places-1) {
 				out = append(out, v)
@@ -566,8 +569,9 @@ func (s scaleTicks) ticks(count int, values []float64, given bool) tickSet {
 		}
 		return tickSet{values: out}
 	}
-	var out []float64
-	for _, i := range spread(s.places, count) {
+	idxs := spread(s.places, count)
+	out := make([]float64, 0, len(idxs))
+	for _, i := range idxs {
 		if i < s.rows {
 			out = append(out, float64(i))
 		}
@@ -584,15 +588,17 @@ func spread(places, count int) []int {
 	case count == 1:
 		return []int{0}
 	}
-	var out []int
 	if count > 1 && count < places {
+		out := make([]int, count)
+		scale := float64(places-1) / float64(count-1)
 		for k := range count {
-			out = append(out, int(jsRound(float64(k)*float64(places-1)/float64(count-1))))
+			out[k] = int(jsRound(float64(k) * scale))
 		}
 		return out
 	}
+	out := make([]int, places)
 	for i := range places {
-		out = append(out, i)
+		out[i] = i
 	}
 	return out
 }
@@ -650,6 +656,37 @@ func tickSpec(start, stop, count float64) (i1, i2, inc float64) {
 	return i1, i2, inc
 }
 
+var pow10Table = [7]float64{1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6}
+
+func linearTicksAndPrecision(lo, hi, count float64) ([]float64, int) {
+	if math.IsNaN(count) || count <= 0 || !isFinite(lo) || !isFinite(hi) {
+		return nil, tickPrecision(lo, hi, count)
+	}
+	if lo == hi {
+		return []float64{lo}, tickPrecision(lo, hi, count)
+	}
+	i1, i2, inc := tickSpec(lo, hi, count)
+	prec := 0
+	if inc < 0 {
+		prec = int(max(math.Ceil(math.Log10(-inc)), 0))
+	}
+	if math.IsNaN(i1) || math.IsNaN(i2) || i2 < i1 {
+		return nil, prec
+	}
+	out := make([]float64, int(i2-i1)+1)
+	if inc < 0 {
+		inv := -inc
+		for i := range out {
+			out[i] = (i1 + float64(i)) / inv
+		}
+	} else {
+		for i := range out {
+			out[i] = (i1 + float64(i)) * inc
+		}
+	}
+	return out, prec
+}
+
 // linearTicks is d3's ticks(lo, hi, count): about count values of 1, 2 or
 // 5 times a power of ten inside lo to hi, from the lowest.
 func linearTicks(lo, hi, count float64) []float64 {
@@ -664,12 +701,14 @@ func linearTicks(lo, hi, count float64) []float64 {
 		return nil
 	}
 	out := make([]float64, int(i2-i1)+1)
-	for i := range out {
-		k := i1 + float64(i)
-		if inc < 0 {
-			out[i] = k / -inc
-		} else {
-			out[i] = k * inc
+	if inc < 0 {
+		inv := -inc
+		for i := range out {
+			out[i] = (i1 + float64(i)) / inv
+		}
+	} else {
+		for i := range out {
+			out[i] = (i1 + float64(i)) * inc
 		}
 	}
 	return out
@@ -681,7 +720,7 @@ func linearTicks(lo, hi, count float64) []float64 {
 func tickPrecision(lo, hi, count float64) int {
 	if lo == hi || math.IsNaN(count) || count <= 0 {
 		for p := range 6 {
-			scale := math.Pow(10, float64(p))
+			scale := pow10Table[p]
 			if math.Abs(math.Round(lo*scale)/scale-lo) < 1e-9 {
 				return p
 			}
@@ -697,7 +736,7 @@ func tickPrecision(lo, hi, count float64) int {
 // stepPrecision is the decimals a tick step apart needs, up to six.
 func stepPrecision(step float64) int {
 	for p := range 6 {
-		scaled := step * math.Pow(10, float64(p))
+		scaled := step * pow10Table[p]
 		if math.Abs(scaled-math.Round(scaled)) < 1e-6*max(math.Abs(scaled), 1) {
 			return p
 		}
@@ -712,21 +751,45 @@ func defaultTickText(value float64, precision int) string {
 	if !isFinite(value) {
 		return ""
 	}
-	scale := math.Pow(10, float64(precision))
-	fixed := strconv.FormatFloat(math.Round(math.Abs(value)*scale)/scale, 'f', precision, 64)
-	whole, fraction, dotted := strings.Cut(fixed, ".")
-	var b strings.Builder
-	if value < 0 && strings.Trim(fixed, "0.") != "" {
-		b.WriteRune('−')
+	var scale float64
+	if precision >= 0 && precision < len(pow10Table) {
+		scale = pow10Table[precision]
+	} else {
+		scale = math.Pow(10, float64(precision))
 	}
-	for i, c := range whole {
-		if i > 0 && (len(whole)-i)%3 == 0 {
-			b.WriteByte(',')
+	rounded := math.Round(math.Abs(value)*scale) / scale
+	var numBuf [64]byte
+	fixed := strconv.AppendFloat(numBuf[:0], rounded, 'f', precision, 64)
+	dot := -1
+	nonZero := false
+	for i, ch := range fixed {
+		if ch == '.' {
+			dot = i
+		} else if ch != '0' {
+			nonZero = true
 		}
-		b.WriteRune(c)
 	}
-	if dotted {
-		fmt.Fprintf(&b, ".%s", fraction)
+	wholeLen := len(fixed)
+	if dot >= 0 {
+		wholeLen = dot
 	}
-	return b.String()
+	var outBuf [96]byte
+	out := outBuf[:0]
+	if need := len(fixed) + wholeLen/3 + 3; need > len(outBuf) {
+		out = make([]byte, 0, need)
+	}
+	if value < 0 && nonZero {
+		// UTF-8 encoding of U+2212 ('−').
+		out = append(out, 0xe2, 0x88, 0x92)
+	}
+	for i := range wholeLen {
+		if i > 0 && (wholeLen-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, fixed[i])
+	}
+	if dot >= 0 {
+		out = append(out, fixed[dot:]...)
+	}
+	return string(out)
 }

@@ -23,6 +23,13 @@ public final class FileTypesCheck {
         }
     }
 
+    private static void accepted(String name, String[] accept, String... want) {
+        String[] got = FileTypes.accepted(accept, ANDROID::get, type -> type.equals("text/csv") ? "csv" : null);
+        if (!Arrays.equals(got, want)) {
+            throw new AssertionError(name + ": got " + Arrays.toString(got) + ", want " + Arrays.toString(want));
+        }
+    }
+
     public static void main(String[] args) {
         check("every file", new String[0]);
         check("an extension Android names otherwise", new String[] {"text/csv", ".csv"}, "text/csv", "text/comma-separated-values");
@@ -33,6 +40,13 @@ public final class FileTypesCheck {
         check("types without extensions", new String[] {"image/*", "application/x-own"}, "image/*", "application/x-own");
         check("several", new String[] {"image/*", "text/javascript", ".js", "text/plain", ".txt"},
                 "image/*", "text/javascript", "application/javascript", "text/plain");
+        accepted("an input without accept", new String[] {""});
+        accepted("no list", null);
+        accepted("extensions alone", new String[] {".jpg", ".TXT", ".yaml"}, "image/jpeg", "text/plain", FileTypes.UNKNOWN);
+        accepted("entries in one string", new String[] {"image/*, .txt"}, "image/*", "text/plain");
+        accepted("a type Android names otherwise", new String[] {"text/csv"}, "text/csv", "text/comma-separated-values");
+        accepted("any type among others", new String[] {"image/*", "*/*"});
+        accepted("what is neither", new String[] {"pdf", "image/png"}, "image/png");
         System.out.println("ok");
     }
 }

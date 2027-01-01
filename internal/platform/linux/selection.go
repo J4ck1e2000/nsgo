@@ -16,7 +16,8 @@ import (
 // word, triple click a whole text, Shift-click to extend. While it holds
 // a selection, Ctrl+C copies it, Ctrl+A selects the area and Escape
 // clears it; a press anywhere else clears it, so the window shows one.
-// The model is driven in surface points.
+// The model is driven in the points the layout gives the surface; a press
+// or drag goes there through the plane of the text drawn under it.
 
 // areaAt returns the selection area a press at p goes to, unless a field,
 // a page or a pan inside it keeps the press, and whether the press is on a
@@ -124,8 +125,15 @@ func (v *view) selects() bool {
 	return v.viewProps().Selectable == driver.SelectableOn
 }
 
+// selectionPlane returns the plane view v draws its texts in.
+func (w *window) selectionPlane(v *view) *textselect.Plane {
+	b, _ := w.surfaceBounds(v)
+	return &textselect.Plane{Origin: b.Origin, Into: v.surfacePoint, Out: v.outOfView}
+}
+
 // listSelection finds the area's texts again, in document order, with
-// their content boxes in the surface.
+// their content boxes where the layout puts them in the surface and the
+// planes they are drawn in.
 func (w *window) listSelection() {
 	sl := w.selecting
 	area := w.view(sl.Area)
@@ -133,8 +141,8 @@ func (w *window) listSelection() {
 	if area == nil {
 		return
 	}
-	var walk func(v *view)
-	walk = func(v *view) {
+	var walk func(v *view, plane *textselect.Plane)
+	walk = func(v *view, plane *textselect.Plane) {
 		if v.viewStyle().Hidden {
 			return
 		}
@@ -144,15 +152,26 @@ func (w *window) listSelection() {
 				box := v.content
 				box.Origin.X += b.Origin.X
 				box.Origin.Y += b.Origin.Y
-				sl.Texts = append(sl.Texts, textselect.Text{ID: v.id, Content: v.plain, Spans: v.spans, Box: box, Layout: l, Continues: v.viewProps().ContinuesText})
+				sl.Texts = append(sl.Texts, textselect.Text{ID: v.id, Content: v.plain, Spans: v.spans, Box: box, Layout: l, Continues: v.viewProps().ContinuesText, Plane: plane})
 			}
 			return
 		}
 		for _, c := range v.children {
-			walk(c)
+			in := plane
+			if c.drawnAway() {
+				in = w.selectionPlane(c)
+			}
+			walk(c, in)
 		}
 	}
-	walk(area)
+	var plane *textselect.Plane
+	for v := area; v != nil; v = v.parent {
+		if v.drawnAway() {
+			plane = w.selectionPlane(area)
+			break
+		}
+	}
+	walk(area, plane)
 }
 
 // showSelection has each text draw its part of the selection.
@@ -166,6 +185,7 @@ func (w *window) showSelection() {
 		if _, ok := ranges[v.id]; !ok && !v.deleted {
 			v.selStart, v.selEnd = 0, 0
 			if v.widget != 0 {
+				w.invalidateBlurCache(v)
 				gtkWidgetQueueDraw(v.widget)
 			}
 		}
@@ -176,6 +196,7 @@ func (w *window) showSelection() {
 			if v.selStart != r.Start || v.selEnd != r.End {
 				v.selStart, v.selEnd = r.Start, r.End
 				if v.widget != 0 {
+					w.invalidateBlurCache(v)
 					gtkWidgetQueueDraw(v.widget)
 				}
 			}
@@ -363,25 +384,12 @@ func (w *window) touchSelectionHandles() (start, end driver.Bounds, ok bool) {
 	}
 	w.listSelection()
 	sPos, ePos, hasBounds := sl.Model.Bounds()
-	if !hasBounds || sPos.Text < 0 || sPos.Text >= len(sl.Texts) || ePos.Text < 0 || ePos.Text >= len(sl.Texts) {
+	if !hasBounds {
 		return driver.Bounds{}, driver.Bounds{}, false
 	}
-	caretAt := func(pos driver.TextPosition) (driver.Bounds, bool) {
-		t := sl.Texts[pos.Text]
-		if t.Layout == nil {
-			return driver.Bounds{}, false
-		}
-		c, ok := t.Layout.CaretRect(driver.Caret{Offset: pos.Offset})
-		if !ok {
-			return driver.Bounds{}, false
-		}
-		c.Origin.X += t.Box.Origin.X
-		c.Origin.Y += t.Box.Origin.Y
-		return c, true
-	}
 	var okS, okE bool
-	start, okS = caretAt(sPos)
-	end, okE = caretAt(ePos)
+	start, okS = sl.CaretBounds(sPos)
+	end, okE = sl.CaretBounds(ePos)
 	return start, end, okS && okE
 }
 
@@ -484,7 +492,7 @@ func (w *window) selectTouchWord(area *view, at driver.Point) {
 		w.selecting = &textselect.Selection{Area: area.id}
 	}
 	w.listSelection()
-	if !w.selecting.Model.SelectWordAt(w.selecting, at) || w.selecting.Model.IsEmpty() {
+	if !w.selecting.SelectWordAt(at) || w.selecting.Model.IsEmpty() {
 		w.selecting = nil
 		return
 	}
@@ -509,7 +517,7 @@ func (w *window) touchSelectDrag(p driver.Point) bool {
 	w.listSelection()
 	beforeStart, beforeEnd, had := w.selecting.Model.Bounds()
 	target := driver.Point{X: p.X + w.touchSelGrabOffset.X, Y: p.Y + w.touchSelGrabOffset.Y}
-	if w.selecting.Model.MoveHandle(w.selecting, w.touchSelHandle, target) {
+	if w.selecting.MoveHandle(w.touchSelHandle, target) {
 		if had {
 			afterStart, afterEnd, ok := w.selecting.Model.Bounds()
 			if ok {

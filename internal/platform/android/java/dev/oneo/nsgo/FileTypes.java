@@ -1,6 +1,7 @@
 package dev.oneo.nsgo;
 
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.function.UnaryOperator;
 
 /**
@@ -33,6 +34,32 @@ final class FileTypes {
                 types.add(type);
             }
             if (named && !known) types.add(UNKNOWN);
+        }
+        return types.toArray(new String[0]);
+    }
+
+    /**
+     * Returns the media types of an HTML input's accept, whose entries are
+     * types or extensions (".csv"), none for any file: each type with the one
+     * Android gives its files, and each extension's, UNKNOWN where Android has
+     * none.
+     */
+    static String[] accepted(String[] accept, UnaryOperator<String> typeOf, UnaryOperator<String> extensionOf) {
+        LinkedHashSet<String> types = new LinkedHashSet<>();
+        if (accept == null) return new String[0];
+        for (String entries : accept) {
+            for (String entry : entries == null ? new String[0] : entries.split(",")) {
+                entry = entry.trim().toLowerCase(Locale.ROOT);
+                if (entry.equals("*/*")) return new String[0];
+                if (entry.startsWith(".")) {
+                    String type = typeOf.apply(entry.substring(1));
+                    types.add(type == null ? UNKNOWN : type);
+                } else if (entry.indexOf('/') > 0) {
+                    types.add(entry);
+                    String extension = extensionOf.apply(entry), type = extension == null ? null : typeOf.apply(extension);
+                    if (type != null) types.add(type);
+                }
+            }
         }
         return types.toArray(new String[0]);
     }

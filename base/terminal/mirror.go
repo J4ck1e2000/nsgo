@@ -356,7 +356,7 @@ func (m *Mirror) restart(out *bytes.Buffer, rs *vt.RenderState, cols int, screen
 
 // readLines reads rows from up to to, counted from the top of the
 // scrollback, a screen's worth at a time, through the viewport, which it
-// leaves at the bottom.
+// leaves at the bottom, with rs updated to it: what is read of rs next is of the screen.
 func readLines(term *vt.Terminal, rs *vt.RenderState, reader *lineReader, dst []line, from, to int) []line {
 	out := dst
 	if to <= from {
@@ -388,6 +388,7 @@ func readLines(term *vt.Terminal, rs *vt.RenderState, reader *lineReader, dst []
 		y = next
 	}
 	term.ScrollToBottom()
+	rs.Update(term)
 	for len(out)-base < to-from {
 		out = append(out, line{}) // not to be read: drawn empty
 	}

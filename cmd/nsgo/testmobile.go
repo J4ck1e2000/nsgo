@@ -32,7 +32,8 @@ func iosTestRunner(ctx context.Context, p *project, sys *appleOS, dir string, op
 	if err := run(ctx, "xcrun", "simctl", "install", udid, app); err != nil {
 		return targetRunner{}, err
 	}
-	simulator := simulatorTest{udid: udid, id: test.ID, timeout: opts.timeout, launchTimeout: simulatorLaunchTimeout}
+	simulator := simulatorTest{udid: udid, id: test.ID, timeout: opts.timeout, launchTimeout: simulatorLaunchTimeout,
+		crashReports: crashReportsDir(), crashWait: crashReportWait}
 	target := sys.target + "_simulator"
 	hosted, err := linksPlatform(ctx, p, target)
 	if err != nil {
@@ -241,6 +242,8 @@ type simulatorTest struct {
 	binary        string        // the test binary inside the app, for a package that does not start the native host: it runs as a plain process through simctl spawn
 	timeout       time.Duration // the test's own deadline, from the host's start mark; 0 for none
 	launchTimeout time.Duration // the deadline for the host's start mark; 0 for simulatorLaunchTimeout
+	crashReports  string        // where the Mac writes its crash reports (crashReportsDir)
+	crashWait     time.Duration // how long to wait there for the report of an app that ended by itself
 }
 
 func (s simulatorTest) stop(ctx context.Context) {
@@ -306,6 +309,7 @@ func (s simulatorTest) run(ctx context.Context, args, env []string, out io.Write
 		cmd.Env = append(cmd.Env, "SIMCTL_CHILD_"+kv)
 	}
 	cmd.Env = append(cmd.Env, "SIMCTL_CHILD_NSGO_TEST_RUN="+token)
+	launching := time.Now()
 	launched, launchErr := cmd.CombinedOutput()
 	pid := 0
 	if launchErr == nil {
@@ -364,8 +368,16 @@ func (s simulatorTest) run(ctx context.Context, args, env []string, out io.Write
 		return -1, errors.New("the simulator app ended before the test host started: TestMain must call nsgotest.Main")
 	}
 	if ended && started {
-		// The host started and ended with no exit mark: the app was killed or crashed, which the simulator's own log explains.
-		s.explainEnd(ctx, out)
+		// The host started and ended with no exit mark: the app was killed or crashed, which the crash report or the simulator's own log explains. After a trace of Go's own, whose process exits, there is no report to wait for.
+		wait := s.crashWait
+		if bytes.Contains(captured.Bytes(), []byte("\ngoroutine ")) {
+			wait = 0
+		}
+		if report := waitCrashReport(ctx, s.crashReports, pid, launching, wait); report != nil {
+			report.write(out)
+		} else {
+			s.explainEnd(ctx, out)
+		}
 	}
 	return code, readErr
 }
@@ -434,6 +446,9 @@ func followOutput(ctx context.Context, path string, alive func() bool) io.ReadCl
 	}()
 	return r
 }
+
+// crashReportWait bounds how long a run whose app ended by itself waits for the app's crash report, which on a loaded Mac can take more than 15 seconds.
+const crashReportWait = 30 * time.Second
 
 // explainEnd writes what the simulator's log says about the app ending: RunningBoard, FrontBoard and the crash reporter log who ended an app and why, such as a watchdog, a suspension or a crash, which the app's own output never shows.
 func (s simulatorTest) explainEnd(ctx context.Context, out io.Writer) {

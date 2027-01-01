@@ -65,7 +65,7 @@ func (m *searchIndexModel) connect(a *App) {
 		a.t.Fatal("nsgotest: another app owns the search index; run SearchIndex tests one at a time")
 		return
 	}
-	a.t.Cleanup(disconnect)
+	atCleanup(a.t, disconnect)
 }
 
 // IndexedItems returns a snapshot of the items currently indexed via
@@ -153,7 +153,7 @@ func (m *appShortcutsModel) connect(a *App) {
 		a.t.Fatal("nsgotest: another app owns app shortcuts; run AppShortcuts tests one at a time")
 		return
 	}
-	a.t.Cleanup(disconnect)
+	atCleanup(a.t, disconnect)
 }
 
 // Shortcuts returns a snapshot of the dynamic shortcuts last set with

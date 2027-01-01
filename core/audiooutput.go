@@ -259,7 +259,7 @@ func (cx *Scope) OnAudioOutputDevicesChange(fn func([]AudioOutputDevice)) {
 	})
 }
 
-// SetAudioOutputDevice is the core's part of audio.SetOutputDevice, which apps use: it selects the preferred output device ID for the engine's sounds and players ("" resets to the system default). Unknown IDs fail with ErrAudioNoDevice.
+// SetAudioOutputDevice is the core's part of audio.SetOutputDevice, which apps use: it selects the preferred output device ID for the engine's sounds and players ("" resets to the system default). Unknown IDs fail with ErrAudioNoDevice, and it changes nothing and returns another error where the system does not say which devices there are.
 func (cx *Scope) SetAudioOutputDevice(deviceID string) error {
 	if cx == nil || cx.rt == nil || cx.denied(serviceAudio, "") {
 		return audioFail(AudioNotAllowed, "audio output device selection is not allowed")
@@ -271,9 +271,21 @@ func (cx *Scope) SetAudioOutputDevice(deviceID string) error {
 	st := cx.rt.audioState()
 	st.enableOutputDeviceReader()
 	if deviceID != "" {
-		devices := st.snapshotOutputDevices(t)
+		devices, err := st.queryOutputDevices(t)
+		if err != nil {
+			return err
+		}
 		if !slices.ContainsFunc(devices, func(d AudioOutputDevice) bool { return d.ID == deviceID }) {
 			return ErrAudioNoDevice
+		}
+		chooser, ok := t.text.(driver.AudioOutputChooser)
+		if !ok {
+			chooser, ok = unwrapPlatform(t.text).(driver.AudioOutputChooser)
+		}
+		if ok {
+			if err := chooser.CheckAudioOutputChoice(); err != nil {
+				return err
+			}
 		}
 	}
 	st.outputDevice = deviceID
@@ -321,33 +333,41 @@ func (st *audioState) enableOutputDeviceReader() {
 	if st.readOutputDevices != nil {
 		return
 	}
-	st.readOutputDevices = func(t *Tree) []AudioOutputDevice {
+	st.readOutputDevices = func(t *Tree) ([]AudioOutputDevice, error) {
 		if t != nil {
+			query, ok := t.text.(driver.AudioDeviceQuery)
+			if !ok {
+				query, ok = unwrapPlatform(t.text).(driver.AudioDeviceQuery)
+			}
+			if ok {
+				list, err := query.QueryAudioOutputDevices()
+				return fromDriverOutputDevices(list), err
+			}
 			provider, ok := t.text.(driver.AudioDeviceProvider)
 			if !ok {
 				provider, ok = unwrapPlatform(t.text).(driver.AudioDeviceProvider)
 			}
 			if ok {
 				if list := provider.AudioOutputDevices(); list != nil || !st.hasPushedDevices {
-					return fromDriverOutputDevices(list)
+					return fromDriverOutputDevices(list), nil
 				}
 			}
 		}
-		if st.hasPushedDevices {
-			return slices.Clone(st.pushedOutputDevices)
-		}
-		return nil
+		return slices.Clone(st.pushedOutputDevices), nil
 	}
 }
 
-func (st *audioState) snapshotOutputDevices(t *Tree) []AudioOutputDevice {
+// queryOutputDevices returns the output devices, with an error beside the last ones known if the system did not answer.
+func (st *audioState) queryOutputDevices(t *Tree) ([]AudioOutputDevice, error) {
 	if st.readOutputDevices != nil {
 		return st.readOutputDevices(t)
 	}
-	if st.hasPushedDevices {
-		return slices.Clone(st.pushedOutputDevices)
-	}
-	return nil
+	return slices.Clone(st.pushedOutputDevices), nil
+}
+
+func (st *audioState) snapshotOutputDevices(t *Tree) []AudioOutputDevice {
+	devices, _ := st.queryOutputDevices(t)
+	return devices
 }
 
 func (st *audioState) handleOutputDevicesChanged(pushed []driver.AudioOutputDevice) {

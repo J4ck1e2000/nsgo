@@ -44,6 +44,13 @@ type layoutResult struct {
 	// routes are each edge's points from its source to its target, nil for
 	// edges the layout ignores.
 	routes [][]point
+	// Rank spatial index for O(log R + N/R) hit testing: ranks are strictly
+	// disjoint along the depth axis (y for TopToBottom, x for LeftToRight).
+	direction  Direction
+	rankTop    []float64
+	rankBottom []float64
+	rankOff    []int
+	rankNodes  []int
 }
 
 // vertex is a node of the layered graph: a real node or a dummy that an
@@ -59,7 +66,7 @@ type vertex struct {
 
 func layout(nodes []layoutNode, edges []layoutEdge, direction Direction, gaps spacing) layoutResult {
 	n := len(nodes)
-	result := layoutResult{x: make([]float64, n), y: make([]float64, n), routes: make([][]point, len(edges))}
+	result := layoutResult{x: make([]float64, n), y: make([]float64, n), routes: make([][]point, len(edges)), direction: direction}
 	if n == 0 {
 		return result
 	}
@@ -83,48 +90,111 @@ func layout(nodes []layoutNode, edges []layoutEdge, direction Direction, gaps sp
 	}
 	ranks := rank(n, edges, valid, from)
 
-	vertices := make([]vertex, n)
+	// Precompute total dummy vertices and total chain length so vertices,
+	// chains, and adjacency slices each allocate from a single flat slab.
+	totalDummies := 0
+	totalChainLen := 0
+	for i := range edges {
+		if !valid[i] {
+			continue
+		}
+		u, v := from(i)
+		span := ranks[v] - ranks[u]
+		if span > 1 {
+			totalDummies += span - 1
+		}
+		totalChainLen += max(span, 1) + 1
+	}
+
+	totalVerts := n + totalDummies
+	vertices := make([]vertex, n, totalVerts)
 	for i, nd := range nodes {
 		b, d := across(nd)
 		vertices[i] = vertex{breadth: b, depth: d, rank: ranks[i]}
 	}
-	link := func(a, b int) {
-		vertices[a].down = append(vertices[a].down, b)
-		vertices[b].up = append(vertices[b].up, a)
-	}
-	// Each edge's chain of vertices runs down the ranks, from the upper end.
+	downCount := make([]int, totalVerts)
+	upCount := make([]int, totalVerts)
+	chainSlab := make([]int, 0, totalChainLen)
 	chains := make([][]int, len(edges))
 	for i := range edges {
 		if !valid[i] {
 			continue
 		}
 		u, v := from(i)
-		chain := []int{u}
+		start := len(chainSlab)
+		chainSlab = append(chainSlab, u)
 		for r := ranks[u] + 1; r < ranks[v]; r++ {
 			vertices = append(vertices, vertex{breadth: 0, rank: r, dummy: true})
-			chain = append(chain, len(vertices)-1)
+			chainSlab = append(chainSlab, len(vertices)-1)
 		}
-		chain = append(chain, v)
+		chainSlab = append(chainSlab, v)
+		chain := chainSlab[start:len(chainSlab):len(chainSlab)]
 		for j := 1; j < len(chain); j++ {
-			link(chain[j-1], chain[j])
+			downCount[chain[j-1]]++
+			upCount[chain[j]]++
 		}
 		chains[i] = chain
+	}
+	totalLinks := 0
+	for _, c := range downCount {
+		totalLinks += c
+	}
+	downSlab := make([]int, totalLinks)
+	upSlab := make([]int, totalLinks)
+	dOff, uOff := 0, 0
+	for i := range vertices {
+		dc, uc := downCount[i], upCount[i]
+		vertices[i].down = downSlab[dOff : dOff : dOff+dc]
+		dOff += dc
+		vertices[i].up = upSlab[uOff : uOff : uOff+uc]
+		uOff += uc
+	}
+	for _, chain := range chains {
+		for j := 1; j < len(chain); j++ {
+			a, b := chain[j-1], chain[j]
+			vertices[a].down = append(vertices[a].down, b)
+			vertices[b].up = append(vertices[b].up, a)
+		}
 	}
 
 	layers := order(vertices)
 	place(vertices, layers, gaps)
 
 	// Ranks take the depth of their deepest node; nodes center in them.
-	top := make([]float64, len(layers))
-	depth := make([]float64, len(layers))
+	numRanks := len(layers)
+	top := make([]float64, numRanks)
+	depth := make([]float64, numRanks)
+	rankRealCount := make([]int, numRanks)
 	for r, layer := range layers {
 		for _, v := range layer {
 			depth[r] = max(depth[r], vertices[v].depth)
+			if v < n {
+				rankRealCount[r]++
+			}
 		}
 		if r > 0 {
 			top[r] = top[r-1] + depth[r-1] + gaps.rank
 		}
 	}
+	rankBottom := make([]float64, numRanks)
+	rankOff := make([]int, numRanks+1)
+	for r := range numRanks {
+		rankBottom[r] = top[r] + depth[r]
+		rankOff[r+1] = rankOff[r] + rankRealCount[r]
+	}
+	rankNodes := make([]int, n)
+	rankCursor := make([]int, numRanks)
+	copy(rankCursor, rankOff[:numRanks])
+	for i := range n {
+		r := vertices[i].rank
+		rankNodes[rankCursor[r]] = i
+		rankCursor[r]++
+	}
+	result.rankTop = top
+	result.rankBottom = rankBottom
+	result.rankOff = rankOff
+	result.rankNodes = rankNodes
+
 	start := func(v int) float64 { return top[vertices[v].rank] + (depth[vertices[v].rank]-vertices[v].depth)/2 }
 	minBreadth := math.Inf(1)
 	for _, v := range vertices {
@@ -147,36 +217,44 @@ func layout(nodes []layoutNode, edges []layoutEdge, direction Direction, gaps sp
 		result.width, result.height = max(result.width, corner.x+size.x), max(result.height, corner.y+size.y)
 	}
 
-	lines := straighten(vertices, layers, chains, gaps)
-	tracks := assignTracks(vertices, chains, lines, edges, n)
+	lines := straighten(vertices, layers, chains, totalChainLen, gaps)
+	tracks := assignTracks(vertices, numRanks, chains, lines, edges, n, totalChainLen)
+	routeSlab := make([]point, 0, totalChainLen*2)
 	for i, chain := range chains {
 		if chain == nil {
 			continue
 		}
 		xs := lines[i]
+		edgeTracks := tracks[i]
 		first, last := chain[0], chain[len(chain)-1]
-		points := []point{{xs[0], start(first) + vertices[first].depth}}
+		need := 2*len(chain) + 2
+		if cap(routeSlab)-len(routeSlab) < need {
+			routeSlab = make([]point, 0, max(need, 256))
+		}
+		ptStart := len(routeSlab)
+		routeSlab = append(routeSlab, point{xs[0], start(first) + vertices[first].depth})
 		for j := 1; j < len(chain); j++ {
 			if math.Abs(xs[j-1]-xs[j]) < .5 {
 				continue
 			}
 			r := vertices[chain[j-1]].rank
 			bottom := top[r] + depth[r]
-			k := tracks[trackKey{i, j}]
+			k := edgeTracks[j]
 			d := bottom + gaps.rank*float64(k.index+1)/float64(k.count+1)
-			points = append(points, point{xs[j-1], d}, point{xs[j], d})
+			routeSlab = append(routeSlab, point{xs[j-1], d}, point{xs[j], d})
 		}
 		// Runs straighter than half a DIP stay straight, so the edge ends
 		// in line with its last bend.
-		points = append(points, point{points[len(points)-1].x, start(last)})
-		points = simplify(points)
+		routeSlab = append(routeSlab, point{routeSlab[len(routeSlab)-1].x, start(last)})
+		points := simplify(routeSlab[ptStart:])
+		routeSlab = routeSlab[:ptStart+len(points)]
 		for j := range points {
 			points[j] = world(points[j].x, points[j].y)
 		}
 		if reversed[i] {
 			slices.Reverse(points)
 		}
-		result.routes[i] = points
+		result.routes[i] = points[:len(points):len(points)]
 	}
 	return result
 }
@@ -184,36 +262,51 @@ func layout(nodes []layoutNode, edges []layoutEdge, direction Direction, gaps sp
 // breakCycles reverses the edges a depth-first search finds pointing back
 // to a node still on its path, which leaves the graph acyclic.
 func breakCycles(n int, edges []layoutEdge, valid []bool) []bool {
-	out := make([][]int, n)
+	outOff := make([]int, n+1)
+	validCount := 0
 	for i, e := range edges {
 		if valid[i] {
-			out[e.source] = append(out[e.source], i)
+			outOff[e.source+1]++
+			validCount++
+		}
+	}
+	for i := range n {
+		outOff[i+1] += outOff[i]
+	}
+	outEdges := make([]int, validCount)
+	cursor := make([]int, n)
+	copy(cursor, outOff[:n])
+	for i, e := range edges {
+		if valid[i] {
+			outEdges[cursor[e.source]] = i
+			cursor[e.source]++
 		}
 	}
 	reversed := make([]bool, len(edges))
 	state := make([]uint8, n)
-	type frame struct{ node, next int }
+	type frame struct{ node, next, end int }
+	stack := make([]frame, 0, min(n, 64))
 	for root := range n {
 		if state[root] != 0 {
 			continue
 		}
-		stack := []frame{{root, 0}}
+		stack = append(stack[:0], frame{root, outOff[root], outOff[root+1]})
 		state[root] = 1
 		for len(stack) > 0 {
 			f := &stack[len(stack)-1]
-			if f.next == len(out[f.node]) {
+			if f.next == f.end {
 				state[f.node] = 2
 				stack = stack[:len(stack)-1]
 				continue
 			}
-			e := out[f.node][f.next]
+			e := outEdges[f.next]
 			f.next++
 			switch t := edges[e].target; state[t] {
 			case 1:
 				reversed[e] = true
 			case 0:
 				state[t] = 1
-				stack = append(stack, frame{t, 0})
+				stack = append(stack, frame{t, outOff[t], outOff[t+1]})
 			}
 		}
 	}
@@ -225,16 +318,39 @@ func breakCycles(n int, edges []layoutEdge, valid []bool) []bool {
 // ranks that would make their edges shortest, which brings sources down
 // beside their successors.
 func rank(n int, edges []layoutEdge, valid []bool, from func(int) (int, int)) []int {
-	preds, succs := make([][]int, n), make([][]int, n)
+	predOff := make([]int, n+1)
+	succOff := make([]int, n+1)
 	indegree := make([]int, n)
+	validCount := 0
 	for i := range edges {
 		if !valid[i] {
 			continue
 		}
 		u, v := from(i)
-		succs[u] = append(succs[u], v)
-		preds[v] = append(preds[v], u)
+		succOff[u+1]++
+		predOff[v+1]++
 		indegree[v]++
+		validCount++
+	}
+	for i := range n {
+		succOff[i+1] += succOff[i]
+		predOff[i+1] += predOff[i]
+	}
+	succNodes := make([]int, validCount)
+	predNodes := make([]int, validCount)
+	sCur := make([]int, n)
+	pCur := make([]int, n)
+	copy(sCur, succOff[:n])
+	copy(pCur, predOff[:n])
+	for i := range edges {
+		if !valid[i] {
+			continue
+		}
+		u, v := from(i)
+		succNodes[sCur[u]] = v
+		sCur[u]++
+		predNodes[pCur[v]] = u
+		pCur[v]++
 	}
 	topo := make([]int, 0, n)
 	for v := range n {
@@ -243,7 +359,8 @@ func rank(n int, edges []layoutEdge, valid []bool, from func(int) (int, int)) []
 		}
 	}
 	for head := 0; head < len(topo); head++ {
-		for _, w := range succs[topo[head]] {
+		u := topo[head]
+		for _, w := range succNodes[succOff[u]:succOff[u+1]] {
 			if indegree[w]--; indegree[w] == 0 {
 				topo = append(topo, w)
 			}
@@ -251,10 +368,11 @@ func rank(n int, edges []layoutEdge, valid []bool, from func(int) (int, int)) []
 	}
 	ranks := make([]int, n)
 	for _, v := range topo {
-		for _, u := range preds[v] {
+		for _, u := range predNodes[predOff[v]:predOff[v+1]] {
 			ranks[v] = max(ranks[v], ranks[u]+1)
 		}
 	}
+	wants := make([]int, 0, 32)
 	for pass := range 4 {
 		changed := false
 		for k := range topo {
@@ -262,16 +380,18 @@ func rank(n int, edges []layoutEdge, valid []bool, from func(int) (int, int)) []
 			if pass%2 == 0 {
 				v = topo[len(topo)-1-k]
 			}
-			if len(preds[v])+len(succs[v]) == 0 {
+			ps := predNodes[predOff[v]:predOff[v+1]]
+			ss := succNodes[succOff[v]:succOff[v+1]]
+			if len(ps)+len(ss) == 0 {
 				continue
 			}
 			lo, hi := math.MinInt, math.MaxInt
-			wants := make([]int, 0, len(preds[v])+len(succs[v]))
-			for _, u := range preds[v] {
+			wants = wants[:0]
+			for _, u := range ps {
 				lo = max(lo, ranks[u]+1)
 				wants = append(wants, ranks[u]+1)
 			}
-			for _, w := range succs[v] {
+			for _, w := range ss {
 				hi = min(hi, ranks[w]-1)
 				wants = append(wants, ranks[w]-1)
 			}
@@ -297,6 +417,12 @@ func rank(n int, edges []layoutEdge, valid []bool, from func(int) (int, int)) []
 	return ranks
 }
 
+type baryItem struct {
+	center float64
+	order  int
+	v      int
+}
+
 // order arranges each rank by the barycenters of its neighbours, sweeping
 // down and up, and keeps the arrangement with the fewest crossings.
 func order(vertices []vertex) [][]int {
@@ -304,78 +430,141 @@ func order(vertices []vertex) [][]int {
 	for _, v := range vertices {
 		ranks = max(ranks, v.rank+1)
 	}
+	counts := make([]int, ranks)
+	for _, v := range vertices {
+		counts[v.rank]++
+	}
+	layerSlab := make([]int, len(vertices))
 	layers := make([][]int, ranks)
+	maxLayer := 0
+	maxLower := 0
+	off := 0
+	for r, c := range counts {
+		layers[r] = layerSlab[off : off : off+c]
+		off += c
+		if c > maxLayer {
+			maxLayer = c
+		}
+		if r > 0 && c > maxLower {
+			maxLower = c
+		}
+	}
 	for i, v := range vertices {
 		layers[v.rank] = append(layers[v.rank], i)
 	}
-	reindex := func(layer []int) {
-		for k, v := range layer {
-			vertices[v].index = k
-		}
-	}
+	vIndex := make([]int, len(vertices))
 	for _, layer := range layers {
-		reindex(layer)
-	}
-	best := cloneLayers(layers)
-	bestCrossings := crossings(vertices, layers)
-	centers := make([]float64, len(vertices))
-	sweep := func(r int, neighbours func(*vertex) []int) {
-		layer := layers[r]
-		for _, v := range layer {
-			adjacent := neighbours(&vertices[v])
-			if len(adjacent) == 0 {
-				centers[v] = float64(vertices[v].index)
-				continue
-			}
-			sum := 0.0
-			for _, u := range adjacent {
-				sum += float64(vertices[u].index)
-			}
-			centers[v] = sum / float64(len(adjacent))
+		for k, v := range layer {
+			vIndex[v] = k
 		}
-		slices.SortStableFunc(layer, func(a, b int) int { return cmp.Compare(centers[a], centers[b]) })
-		reindex(layer)
+	}
+	bestSlab := make([]int, len(vertices))
+	copy(bestSlab, layerSlab)
+	best := make([][]int, ranks)
+	off = 0
+	for r, c := range counts {
+		best[r] = bestSlab[off : off+c : off+c]
+		off += c
+	}
+	tree := make([]int, maxLower+1)
+	bestCrossings := crossingsWithIndex(vertices, layers, tree, vIndex)
+	baryBuf := make([]baryItem, 0, maxLayer)
+	sweep := func(r int, useUp bool) {
+		layer := layers[r]
+		if len(layer) <= 1 {
+			return
+		}
+		bary := baryBuf[:0]
+		sorted := true
+		prevCenter := math.Inf(-1)
+		for k, v := range layer {
+			var adjacent []int
+			if useUp {
+				adjacent = vertices[v].up
+			} else {
+				adjacent = vertices[v].down
+			}
+			var c float64
+			if len(adjacent) == 0 {
+				c = float64(k)
+			} else {
+				sum := 0
+				for _, u := range adjacent {
+					sum += vIndex[u]
+				}
+				c = float64(sum) / float64(len(adjacent))
+			}
+			if c < prevCenter {
+				sorted = false
+			}
+			prevCenter = c
+			bary = append(bary, baryItem{center: c, order: k, v: v})
+		}
+		if sorted {
+			return
+		}
+		slices.SortFunc(bary, func(a, b baryItem) int {
+			if a.center < b.center {
+				return -1
+			}
+			if a.center > b.center {
+				return 1
+			}
+			return a.order - b.order
+		})
+		for k, item := range bary {
+			layer[k] = item.v
+			vIndex[item.v] = k
+		}
 	}
 	for iteration := range 12 {
 		if iteration%2 == 0 {
 			for r := 1; r < ranks; r++ {
-				sweep(r, func(v *vertex) []int { return v.up })
+				sweep(r, true)
 			}
 		} else {
 			for r := ranks - 2; r >= 0; r-- {
-				sweep(r, func(v *vertex) []int { return v.down })
+				sweep(r, false)
 			}
 		}
-		if c := crossings(vertices, layers); c < bestCrossings {
-			best, bestCrossings = cloneLayers(layers), c
+		if c := crossingsWithIndex(vertices, layers, tree, vIndex); c < bestCrossings {
+			copy(bestSlab, layerSlab)
+			bestCrossings = c
 			if c == 0 {
 				break
 			}
 		}
 	}
 	for _, layer := range best {
-		reindex(layer)
+		for k, v := range layer {
+			vertices[v].index = k
+		}
 	}
 	return best
-}
-
-func cloneLayers(layers [][]int) [][]int {
-	out := make([][]int, len(layers))
-	for i, l := range layers {
-		out[i] = slices.Clone(l)
-	}
-	return out
 }
 
 // crossings counts the pairs of edges that cross between adjacent ranks
 // using a Fenwick tree (Barth–Jünger–Mutzel) in O(E log V) time.
 func crossings(vertices []vertex, layers [][]int) int {
-	total := 0
+	maxLower := 0
+	for r := 1; r < len(layers); r++ {
+		if len(layers[r]) > maxLower {
+			maxLower = len(layers[r])
+		}
+	}
 	var tree []int
+	if maxLower > 1 {
+		tree = make([]int, maxLower+1)
+	}
+	return crossingsWithTree(vertices, layers, tree)
+}
+
+func crossingsWithIndex(vertices []vertex, layers [][]int, tree, vIndex []int) int {
+	total := 0
 	for r := 0; r+1 < len(layers); r++ {
 		upper, lower := layers[r], layers[r+1]
-		m := len(lower)
-		if len(upper) <= 1 || m <= 1 {
+		uLen, m := len(upper), len(lower)
+		if uLen <= 1 || m <= 1 {
 			continue
 		}
 		if cap(tree) < m+1 {
@@ -385,14 +574,36 @@ func crossings(vertices []vertex, layers [][]int) int {
 			clear(tree)
 		}
 		inserted := 0
-		for _, u := range upper {
+		lastU := uLen - 1
+		for ui, u := range upper {
 			down := vertices[u].down
-			if len(down) == 0 {
+			dLen := len(down)
+			if dLen == 0 {
+				continue
+			}
+			if dLen == 1 {
+				b := vIndex[down[0]]
+				if inserted > 0 && b < m-1 {
+					sum := 0
+					for idx := b + 1; idx > 0; idx &= idx - 1 {
+						sum += tree[idx]
+					}
+					total += inserted - sum
+				}
+				if ui < lastU {
+					for idx := b + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
+				}
 				continue
 			}
 			if inserted > 0 {
 				for _, v := range down {
-					b := vertices[v].index
+					b := vIndex[v]
+					if b == m-1 {
+						continue
+					}
 					sum := 0
 					for idx := b + 1; idx > 0; idx &= idx - 1 {
 						sum += tree[idx]
@@ -400,15 +611,87 @@ func crossings(vertices []vertex, layers [][]int) int {
 					total += inserted - sum
 				}
 			}
-			for _, v := range down {
-				for idx := vertices[v].index + 1; idx <= m; idx += idx & -idx {
-					tree[idx]++
+			if ui < lastU {
+				for _, v := range down {
+					for idx := vIndex[v] + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
 				}
-				inserted++
 			}
 		}
 	}
 	return total
+}
+
+func crossingsWithTree(vertices []vertex, layers [][]int, tree []int) int {
+	total := 0
+	for r := 0; r+1 < len(layers); r++ {
+		upper, lower := layers[r], layers[r+1]
+		uLen, m := len(upper), len(lower)
+		if uLen <= 1 || m <= 1 {
+			continue
+		}
+		if cap(tree) < m+1 {
+			tree = make([]int, m+1)
+		} else {
+			tree = tree[:m+1]
+			clear(tree)
+		}
+		inserted := 0
+		lastU := uLen - 1
+		for ui, u := range upper {
+			down := vertices[u].down
+			dLen := len(down)
+			if dLen == 0 {
+				continue
+			}
+			if dLen == 1 {
+				b := vertices[down[0]].index
+				if inserted > 0 && b < m-1 {
+					sum := 0
+					for idx := b + 1; idx > 0; idx &= idx - 1 {
+						sum += tree[idx]
+					}
+					total += inserted - sum
+				}
+				if ui < lastU {
+					for idx := b + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
+				}
+				continue
+			}
+			if inserted > 0 {
+				for _, v := range down {
+					b := vertices[v].index
+					if b == m-1 {
+						continue
+					}
+					sum := 0
+					for idx := b + 1; idx > 0; idx &= idx - 1 {
+						sum += tree[idx]
+					}
+					total += inserted - sum
+				}
+			}
+			if ui < lastU {
+				for _, v := range down {
+					for idx := vertices[v].index + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
+				}
+			}
+		}
+	}
+	return total
+}
+
+type isoBlock struct {
+	value, weight float64
+	count         int
 }
 
 // place sets each vertex's breadth position: alternate sweeps move each rank
@@ -426,7 +709,9 @@ func place(vertices []vertex, layers [][]int, gaps spacing) {
 		}
 		return (a.breadth+b.breadth)/2 + gap
 	}
+	maxLayer := 0
 	for _, layer := range layers {
+		maxLayer = max(maxLayer, len(layer))
 		x := 0.0
 		for k, v := range layer {
 			if k > 0 {
@@ -438,53 +723,95 @@ func place(vertices []vertex, layers [][]int, gaps spacing) {
 			vertices[v].pos -= x / 2
 		}
 	}
-	align := func(layer []int, neighbours func(*vertex) []int) {
-		if len(layer) == 0 {
+	if maxLayer == 0 {
+		return
+	}
+	desiredBuf := make([]float64, maxLayer)
+	weightBuf := make([]float64, maxLayer)
+	gapBuf := make([]float64, maxLayer)
+	offsetBuf := make([]float64, maxLayer)
+	blocksBuf := make([]isoBlock, 0, maxLayer)
+
+	const (
+		alignUp = iota
+		alignDown
+		alignBoth
+	)
+	align := func(layer []int, dir int) {
+		n := len(layer)
+		if n == 0 {
 			return
 		}
-		desired := make([]float64, len(layer))
-		weight := make([]float64, len(layer))
-		gap := make([]float64, len(layer))
+		desired := desiredBuf[:n]
+		weight := weightBuf[:n]
+		gap := gapBuf[:n]
 		for k, v := range layer {
 			vx := &vertices[v]
-			adjacent := neighbours(vx)
-			desired[k], weight[k] = vx.pos, .01
-			if len(adjacent) > 0 {
-				sum := 0.0
-				for _, u := range adjacent {
+			sum, cnt := 0.0, 0
+			if dir != alignDown {
+				for _, u := range vx.up {
 					sum += vertices[u].pos
 				}
-				desired[k] = sum / float64(len(adjacent))
-				weight[k] = float64(len(adjacent))
-				if vx.dummy {
-					weight[k] *= 8
+				cnt += len(vx.up)
+			}
+			if dir != alignUp {
+				for _, u := range vx.down {
+					sum += vertices[u].pos
 				}
+				cnt += len(vx.down)
+			}
+			if cnt > 0 {
+				desired[k] = sum / float64(cnt)
+				w := float64(cnt)
+				if vx.dummy {
+					w *= 8
+				}
+				weight[k] = w
+			} else {
+				desired[k], weight[k] = vx.pos, .01
 			}
 			if k > 0 {
 				gap[k-1] = separation(&vertices[layer[k-1]], vx)
 			}
 		}
-		for k, x := range isotonic(desired, weight, gap) {
-			vertices[layer[k]].pos = x
+		offset := offsetBuf[:n]
+		offset[0] = 0
+		for k := 1; k < n; k++ {
+			offset[k] = offset[k-1] + gap[k-1]
+		}
+		blocks := blocksBuf[:0]
+		for k := range n {
+			b := isoBlock{desired[k] - offset[k], weight[k], 1}
+			for len(blocks) > 0 && blocks[len(blocks)-1].value > b.value {
+				p := blocks[len(blocks)-1]
+				blocks = blocks[:len(blocks)-1]
+				w := p.weight + b.weight
+				b = isoBlock{(p.value*p.weight + b.value*b.weight) / w, w, p.count + b.count}
+			}
+			blocks = append(blocks, b)
+		}
+		idx := 0
+		for _, b := range blocks {
+			for range b.count {
+				vertices[layer[idx]].pos = b.value + offset[idx]
+				idx++
+			}
 		}
 	}
-	up := func(v *vertex) []int { return v.up }
-	down := func(v *vertex) []int { return v.down }
-	both := func(v *vertex) []int { return append(slices.Clip(v.up), v.down...) }
 	for iteration := range 8 {
 		if iteration%2 == 0 {
 			for r := 1; r < len(layers); r++ {
-				align(layers[r], up)
+				align(layers[r], alignUp)
 			}
 		} else {
 			for r := len(layers) - 2; r >= 0; r-- {
-				align(layers[r], down)
+				align(layers[r], alignDown)
 			}
 		}
 	}
 	for range 2 {
 		for _, layer := range layers {
-			align(layer, both)
+			align(layer, alignBoth)
 		}
 	}
 }
@@ -498,18 +825,14 @@ func isotonic(desired, weight, gap []float64) []float64 {
 	for k := 1; k < n; k++ {
 		offset[k] = offset[k-1] + gap[k-1]
 	}
-	type block struct {
-		value, weight float64
-		count         int
-	}
-	blocks := make([]block, 0, n)
+	blocks := make([]isoBlock, 0, n)
 	for k := range n {
-		b := block{desired[k] - offset[k], weight[k], 1}
+		b := isoBlock{desired[k] - offset[k], weight[k], 1}
 		for len(blocks) > 0 && blocks[len(blocks)-1].value > b.value {
 			p := blocks[len(blocks)-1]
 			blocks = blocks[:len(blocks)-1]
 			w := p.weight + b.weight
-			b = block{(p.value*p.weight + b.value*b.weight) / w, w, p.count + b.count}
+			b = isoBlock{(p.value*p.weight + b.value*b.weight) / w, w, p.count + b.count}
 		}
 		blocks = append(blocks, b)
 	}
@@ -533,7 +856,7 @@ type track struct{ index, count int }
 // of one line. A straight run touching a node settles as near its middle,
 // and any other as near its vertices' placed positions, as its corridors
 // allow, without bending to reach the middle.
-func straighten(vertices []vertex, layers [][]int, chains [][]int, gaps spacing) [][]float64 {
+func straighten(vertices []vertex, layers [][]int, chains [][]int, totalChainLen int, gaps spacing) [][]float64 {
 	clearance := gaps.edge * .75
 	// side bounds the lines through a beside its neighbour b, on b's side.
 	side := func(a, b *vertex) float64 {
@@ -571,11 +894,14 @@ func straighten(vertices []vertex, layers [][]int, chains [][]int, gaps spacing)
 		return min(lo, vx.pos), max(hi, vx.pos)
 	}
 	lines := make([][]float64, len(chains))
+	xsSlab := make([]float64, totalChainLen)
+	slabOff := 0
 	for i, chain := range chains {
 		if chain == nil {
 			continue
 		}
-		xs := make([]float64, len(chain))
+		xs := xsSlab[slabOff : slabOff+len(chain)]
+		slabOff += len(chain)
 		begin := 0
 		var lo, hi float64
 		settle := func(end int) {
@@ -630,13 +956,43 @@ func straighten(vertices []vertex, layers [][]int, chains [][]int, gaps spacing)
 // from a node's shared side share a track, as do runs of one style that
 // meet at a node's shared side, as branches of one line, and runs of the
 // two styles that reach that side from either hand.
-func assignTracks(vertices []vertex, chains [][]int, lines [][]float64, edges []layoutEdge, real int) map[trackKey]track {
+func assignTracks(vertices []vertex, numRanks int, chains [][]int, lines [][]float64, edges []layoutEdge, real, totalChainLen int) [][]track {
 	type run struct {
 		key    trackKey
 		lo, hi float64
 		owner  int
+		next   int
 	}
-	byRank := map[int][]run{}
+	rankCount := make([]int, numRanks)
+	totalRuns := 0
+	for i, chain := range chains {
+		for j := 1; j < len(chain); j++ {
+			if math.Abs(lines[i][j-1]-lines[i][j]) >= .5 {
+				rankCount[vertices[chain[j-1]].rank]++
+				totalRuns++
+			}
+		}
+	}
+	trackSlab := make([]track, totalChainLen)
+	out := make([][]track, len(chains))
+	slabOff := 0
+	for i, chain := range chains {
+		if chain == nil {
+			continue
+		}
+		out[i] = trackSlab[slabOff : slabOff+len(chain)]
+		slabOff += len(chain)
+	}
+	if totalRuns == 0 {
+		return out
+	}
+	rankOff := make([]int, numRanks+1)
+	for r := range numRanks {
+		rankOff[r+1] = rankOff[r] + rankCount[r]
+	}
+	allRuns := make([]run, totalRuns)
+	rankCur := make([]int, numRanks)
+	copy(rankCur, rankOff[:numRanks])
 	for i, chain := range chains {
 		for j := 1; j < len(chain); j++ {
 			a, b := chain[j-1], chain[j]
@@ -656,71 +1012,107 @@ func assignTracks(vertices []vertex, chains [][]int, lines [][]float64, edges []
 			}
 			lo, hi := min(xa, xb), max(xa, xb)
 			r := vertices[a].rank
-			byRank[r] = append(byRank[r], run{trackKey{i, j}, lo, hi, owner})
+			idx := rankCur[r]
+			allRuns[idx] = run{key: trackKey{i, j}, lo: lo, hi: hi, owner: owner, next: -1}
+			rankCur[r] = idx + 1
 		}
 	}
-	out := map[trackKey]track{}
-	for _, runs := range byRank {
-		type group struct {
-			lo, hi float64
-			runs   []trackKey
+	type group struct {
+		owner   int
+		lo, hi  float64
+		head    int
+		trackID int
+	}
+	// into is the node whose shared side an owner's runs meet at, or
+	// -1: groups of both styles meeting there from either side share a
+	// track, so they join it in one place rather than one turning down
+	// into the other.
+	into := func(o int) int {
+		if o >= real && o < 3*real {
+			return (o - real) / 2
 		}
-		groups := map[int]*group{}
-		var owners []int
-		for _, r := range runs {
-			g := groups[r.owner]
-			if g == nil {
-				g = &group{lo: r.lo, hi: r.hi}
-				groups[r.owner] = g
-				owners = append(owners, r.owner)
+		return -1
+	}
+	var groups []group
+	var orderIdx []int
+	var ends []float64
+	var lasts []int
+	maxOwner := 3*real + len(chains)
+	ownerGroup := make([]int, maxOwner)
+	ownerStamp := make([]int, maxOwner)
+	stamp := 0
+	for r := range numRanks {
+		runs := allRuns[rankOff[r]:rankOff[r+1]]
+		if len(runs) == 0 {
+			continue
+		}
+		groups = groups[:0]
+		stamp++
+		for idx := range runs {
+			rr := &runs[idx]
+			o := rr.owner
+			if ownerStamp[o] != stamp {
+				gi := len(groups)
+				ownerStamp[o] = stamp
+				ownerGroup[o] = gi
+				groups = append(groups, group{owner: o, lo: rr.lo, hi: rr.hi, head: idx})
+			} else {
+				g := &groups[ownerGroup[o]]
+				g.lo, g.hi = min(g.lo, rr.lo), max(g.hi, rr.hi)
+				rr.next = g.head
+				g.head = idx
 			}
-			g.lo, g.hi = min(g.lo, r.lo), max(g.hi, r.hi)
-			g.runs = append(g.runs, r.key)
 		}
-		slices.SortFunc(owners, func(a, b int) int {
-			return cmp.Or(cmp.Compare(groups[a].lo, groups[b].lo), cmp.Compare(a, b))
+		orderIdx = orderIdx[:0]
+		for gi := range groups {
+			orderIdx = append(orderIdx, gi)
+		}
+		slices.SortFunc(orderIdx, func(a, b int) int {
+			return cmp.Or(cmp.Compare(groups[a].lo, groups[b].lo), cmp.Compare(groups[a].owner, groups[b].owner))
 		})
-		// into is the node whose shared side an owner's runs meet at, or
-		// -1: groups of both styles meeting there from either side share a
-		// track, so they join it in one place rather than one turning down
-		// into the other.
-		into := func(o int) int {
-			if o >= real && o < 3*real {
-				return (o - real) / 2
+		ends = ends[:0]
+		lasts = lasts[:0]
+		for _, gi := range orderIdx {
+			g := &groups[gi]
+			k := -1
+			for ei, end := range ends {
+				if end < g.lo {
+					k = ei
+					break
+				}
 			}
-			return -1
-		}
-		var ends []float64
-		var lasts []int
-		assigned := make(map[int]int, len(owners))
-		for _, o := range owners {
-			g := groups[o]
-			k := slices.IndexFunc(ends, func(end float64) bool { return end < g.lo })
-			if k < 0 && into(o) >= 0 {
-				k = slices.IndexFunc(ends, func(end float64) bool { return math.Abs(end-g.lo) < .5 })
-				if k >= 0 && into(lasts[k]) != into(o) {
-					k = -1
+			if k < 0 && into(g.owner) >= 0 {
+				for ei, end := range ends {
+					if math.Abs(end-g.lo) < .5 {
+						if into(lasts[ei]) == into(g.owner) {
+							k = ei
+						}
+						break
+					}
 				}
 			}
 			if k < 0 {
 				k = len(ends)
 				ends, lasts = append(ends, 0), append(lasts, 0)
 			}
-			ends[k], lasts[k] = g.hi, o
-			assigned[o] = k
+			ends[k], lasts[k] = g.hi, g.owner
+			g.trackID = k
 		}
-		for _, o := range owners {
-			for _, key := range groups[o].runs {
-				out[key] = track{assigned[o], len(ends)}
+		numTracks := len(ends)
+		for gi := range groups {
+			t := track{groups[gi].trackID, numTracks}
+			for idx := groups[gi].head; idx >= 0; idx = runs[idx].next {
+				key := runs[idx].key
+				out[key.edge][key.step] = t
 			}
 		}
 	}
 	return out
 }
 
-// simplify drops points that continue a straight run.
+// simplify drops points that continue a straight run, in place.
 func simplify(points []point) []point {
-	out := points[:0:0]
+	out := points[:0]
 	for _, p := range points {
 		if len(out) > 0 && math.Abs(out[len(out)-1].x-p.x) < .01 && math.Abs(out[len(out)-1].y-p.y) < .01 {
 			continue

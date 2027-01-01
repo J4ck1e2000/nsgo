@@ -2,13 +2,18 @@ package dev.oneo.nsgo;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -28,6 +33,7 @@ import android.webkit.CookieManager;
 import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.DataInputStream;
@@ -59,6 +65,8 @@ final class WebNode {
     static final String ERROR_DOMAIN = "android.webkit.WebViewClient";
     /** The WebError.Domain of a renderer process that is gone, whose code is 1 when it crashed and 0 when the system killed it (RenderProcessGoneDetail.didCrash). */
     static final String GONE_DOMAIN = "android.webkit.RenderProcessGoneDetail";
+    /** The domain of the error for a system without the engine, whose text says what it lacks (driver.ErrWebEngineMissing). */
+    static final String MISSING_DOMAIN = "android.webkit.WebViewFactory";
     /** The JavaScript interface a page hands the bytes of a blob: download to, under the token Java gave it. */
     private static final String BLOBS = "nsgoBlobs";
 
@@ -102,11 +110,20 @@ final class WebNode {
         /** Asks the user for the system's permissions, answering whether all were granted; false at once where no activity can ask. */
         void askPermissions(String[] permissions, java.util.function.Consumer<Boolean> answer);
 
+        /** Opens the system's picker for a file input, answering with the files chosen, or null for none; null at once where no activity can hear the picker. */
+        default void chooseFiles(WebChromeClient.FileChooserParams params, Consumer<Uri[]> answer) { answer.accept(null); }
+
+        /** Reports that the page asked for url in a new window, by a press or a script of its own. */
+        default void openWindow(String url, boolean userInitiated) {}
+
         /** Reports that this web view's page entered or left HTML fullscreen (`element.requestFullscreen()`). */
         default void fullScreen(boolean active) {}
 
         /** Whether another web view in the host already holds HTML fullscreen. */
         default boolean hasFullScreenWeb() { return false; }
+
+        /** Whether the web view is in an overlay over other apps, whose window has no system bars of its own to hide. */
+        default boolean overlay() { return false; }
     }
 
     /** A page and its history, as core.WebNavigation. */
@@ -133,8 +150,12 @@ final class WebNode {
         }
     }
 
-    /** The WebView, which a new one replaces when its renderer process is gone. UI thread writes; volatile for background shouldInterceptRequest checks. */
+    /** The WebView, which a new one replaces when its renderer process is gone, or null where the system has none and the placeholder shows. UI thread writes; volatile for background shouldInterceptRequest checks. */
     volatile WebView view;
+    /** What shows in the WebView's place where the system has none; null otherwise. It stays until the app starts again. */
+    private TextView placeholder;
+    /** What the system lacks, once a WebView could not be made for want of it. */
+    private String missing = "";
     private final Reporter reporter;
     /** Whether the view loaded its page again after its renderer process was gone, and that page has not finished loading since, as driver.WebRecovery. */
     private boolean recovering;
@@ -164,6 +185,8 @@ final class WebNode {
     private FrameLayout fullScreen;
     private WebChromeClient.CustomViewCallback fullScreenExit;
     private int[] barsBefore;
+    /** Whether the web view held the focus the cover took. */
+    private boolean focusedBefore;
     private String downloadDir = "";
     /** Whether the app says where each download saves, or that it does not, before anything is written (driver.WebConfig.DownloadStart). */
     private boolean downloadStart;
@@ -180,10 +203,19 @@ final class WebNode {
         t.setDaemon(true);
         return t;
     });
-    /** Whether top-level navigations go only to WebConfig's hosts and schemes. */
-    private boolean restricted;
-    private String[] hosts = new String[0];
-    private String[] schemes = new String[0];
+    /** Where top-level navigations may go: WebConfig's hosts and schemes, or null for anywhere. One value, as shouldInterceptRequest reads it off the UI thread. */
+    private volatile Limits limits;
+    /** The refused URL the view is leaving for about:blank, as leave says, until the next page starts; else null. UI thread. */
+    private String leaving;
+    /** Whether the page shown is the about:blank leave loaded, behind which history holds the refused page. UI thread. */
+    private boolean left;
+
+    /** Whether the app hears new-window requests. Without it WebView shows them in this view. UI thread. */
+    private boolean opensWindows;
+    /** The WebView standing in for a window the page asked for, until it tells its URL; null otherwise. It never shows. UI thread. */
+    private WebView popup;
+    /** What the last navigation state change said, so a change of the title or of the page's history reports only what it changed. UI thread. */
+    private Navigation told = new Navigation("", "", false, false, false);
 
     /** The theme the page's prefers-color-scheme follows from Android 13. */
     private final ContextThemeWrapper themed;
@@ -191,8 +223,8 @@ final class WebNode {
     WebNode(Context context, Reporter reporter) {
         this.reporter = reporter;
         themed = new ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_NoActionBar);
-        media = new WebMedia(p -> view.getContext().checkSelfPermission(p)
-                == android.content.pm.PackageManager.PERMISSION_GRANTED, reporter::askPermissions) {
+        media = new WebMedia(p -> themed.checkSelfPermission(p)
+                == PackageManager.PERMISSION_GRANTED, reporter::askPermissions, reporter::chooseFiles) {
             @Override
             public void onShowCustomView(View customView, CustomViewCallback callback) {
                 enterFullScreen(customView, callback);
@@ -200,20 +232,82 @@ final class WebNode {
 
             @Override
             public void onHideCustomView() {
-                endFullScreen();
+                endFullScreen(false);
+            }
+
+            @Override
+            public void onReceivedTitle(WebView web, String title) {
+                changed(web, told.url);
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView web, boolean dialog, boolean userGesture, Message answer) {
+                return createWindow(web, userGesture, answer);
             }
         };
         view = makeView();
-        view.getSettings().setDomStorageEnabled(true);
+        if (view != null) {
+            view.getSettings().setDomStorageEnabled(true);
+        } else {
+            placeholder = makePlaceholder();
+        }
     }
 
-    /** Makes a WebView with the node's interfaces, clients and listeners. */
+    /** What fills the node's view: the WebView, or the placeholder where the system has none. */
+    View content() {
+        return view != null ? view : placeholder;
+    }
+
+    /** What the system lacks when making a WebView failed with e, or null for another failure. WebViewFactory finds no provider on a device where the user disabled it, or where it is being updated, and its exception has no public type. */
+    private String missing(RuntimeException e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t.getClass().getName().endsWith("MissingWebViewPackageException") || t instanceof ClassNotFoundException) {
+                return "Android has no usable WebView provider: " + t.getMessage();
+            }
+        }
+        // Some devices, such as watches, never have one.
+        if (themed.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WEBVIEW)) return null;
+        return "this device has no Android System WebView";
+    }
+
+    /** What a web view shows without its engine, as on Windows and Linux: gray, which reads on light and dark apps alike. */
+    private TextView makePlaceholder() {
+        TextView label = new TextView(themed);
+        label.setText("WebView is not available on this system");
+        label.setTextColor(0xff8c8c8c);
+        label.setGravity(Gravity.CENTER);
+        int inset = Math.round(8 * themed.getResources().getDisplayMetrics().density);
+        label.setPadding(inset, 0, inset, 0);
+        return label;
+    }
+
+    /** Reports, as what the view showing url cannot show it for, that the system lacks the engine. */
+    private void reportMissing(String url) {
+        reporter.error(missing, new Navigation(url, "", false, false, false), MISSING_DOMAIN, 0);
+    }
+
+    /** Makes a WebView with the node's interfaces, clients and listeners, or returns null, noting what is missing, where the system has none. */
     private WebView makeView() {
-        WebView view = new WebView(themed);
+        WebView view;
+        try {
+            view = new WebView(themed) {
+                @Override
+                protected void onVisibilityChanged(View changed, int visibility) {
+                    super.onVisibilityChanged(changed, visibility);
+                    if (fullScreen != null && this == WebNode.this.view && hidden()) leaveFullScreen(false);
+                }
+            };
+        } catch (RuntimeException e) {
+            String lacks = missing(e);
+            if (lacks == null) throw e;
+            missing = lacks;
+            return null;
+        }
         view.addJavascriptInterface(new Bridge(), INTERFACE);
         view.addJavascriptInterface(new Blobs(), BLOBS);
         view.setWebViewClient(new Client());
         view.setWebChromeClient(media);
+        view.getSettings().setSupportMultipleWindows(opensWindows);
         view.setDownloadListener(this::download);
         view.setOnTouchListener((v, e) -> {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
@@ -227,7 +321,7 @@ final class WebNode {
     }
 
     /**
-     * Replaces the WebView whose renderer process is gone, which can show nothing again, with a new one with its settings in its place, reports it as driver.WebProcessGoneEvent does, and loads the page it showed again, unless the page is one that loaded again after the renderer was last gone and has not finished loading since.
+     * Replaces the WebView whose renderer process is gone, which can show nothing again, with a new one with its settings in its place, reports it as driver.WebProcessGoneEvent does, and loads the page it showed again, unless the page is one that loaded again after the renderer was last gone and has not finished loading since. Where the system has no engine anymore, the placeholder takes the place instead, which is reported too.
      */
     @SuppressWarnings("deprecation")
     private void gone(WebView dead, boolean crashed) {
@@ -239,21 +333,26 @@ final class WebNode {
         }
         String reportUrl = !shown.isEmpty() ? shown : (!loadedSrc.isEmpty() ? loadedSrc : loadedBaseURL);
         WebView fresh = makeView();
-        WebSettings was = dead.getSettings(), now = fresh.getSettings();
-        now.setCacheMode(was.getCacheMode());
-        now.setSaveFormData(was.getSaveFormData());
-        now.setDomStorageEnabled(was.getDomStorageEnabled());
-        now.setJavaScriptEnabled(was.getJavaScriptEnabled());
-        now.setBuiltInZoomControls(was.getBuiltInZoomControls());
-        now.setDisplayZoomControls(false);
-        now.setAllowFileAccess(was.getAllowFileAccess());
-        if (!userAgent.isEmpty()) now.setUserAgentString(userAgent);
-        if (Build.VERSION.SDK_INT >= 29 && Build.VERSION.SDK_INT < 33) now.setForceDark(was.getForceDark());
-        fresh.setVerticalScrollBarEnabled(!noScroll);
-        fresh.setHorizontalScrollBarEnabled(!noScroll);
+        if (fresh != null) {
+            WebSettings was = dead.getSettings(), now = fresh.getSettings();
+            now.setCacheMode(was.getCacheMode());
+            now.setSaveFormData(was.getSaveFormData());
+            now.setDomStorageEnabled(was.getDomStorageEnabled());
+            now.setJavaScriptEnabled(was.getJavaScriptEnabled());
+            now.setBuiltInZoomControls(was.getBuiltInZoomControls());
+            now.setDisplayZoomControls(false);
+            now.setAllowFileAccess(was.getAllowFileAccess());
+            if (!userAgent.isEmpty()) now.setUserAgentString(userAgent);
+            if (Build.VERSION.SDK_INT >= 29 && Build.VERSION.SDK_INT < 33) now.setForceDark(was.getForceDark());
+            fresh.setVerticalScrollBarEnabled(!noScroll);
+            fresh.setHorizontalScrollBarEnabled(!noScroll);
+        } else {
+            placeholder = makePlaceholder();
+        }
         terminated = true;
         generation++;
-        endFullScreen();
+        closePopup();
+        leaveFullScreen(false);
         page = null;
         pendingHtmlPage = null;
         pendingInjectedBefore = false;
@@ -268,9 +367,11 @@ final class WebNode {
             int index = parent.indexOfChild(dead);
             ViewGroup.LayoutParams params = dead.getLayoutParams();
             parent.removeView(dead);
-            parent.addView(fresh, index, params);
+            parent.addView(fresh != null ? fresh : placeholder, index, params);
         }
         view = fresh;
+        leaving = null;
+        left = false;
         dead.setWebViewClient(new WebViewClient());
         dead.setWebChromeClient(null);
         dead.setDownloadListener(null);
@@ -279,7 +380,12 @@ final class WebNode {
         dead.removeJavascriptInterface(BLOBS);
         dead.destroy();
         reporter.error(crashed ? "crashed" : "killed", new Navigation(reportUrl, "", false, false, false), GONE_DOMAIN, crashed ? 1 : 0);
-        if (recovering || destroyed) return;
+        if (destroyed) return;
+        if (fresh == null) {
+            reportMissing(reportUrl);
+            return;
+        }
+        if (recovering) return;
         recovering = true;
         reloadShown(shown);
     }
@@ -309,6 +415,7 @@ final class WebNode {
         int theme = dark ? android.R.style.Theme_DeviceDefault_NoActionBar
                 : android.R.style.Theme_DeviceDefault_Light_NoActionBar;
         themed.getTheme().applyStyle(theme, true);
+        if (view == null) return;
         if (Build.VERSION.SDK_INT >= 33) {
             // The page reads the theme again as the configuration changes.
             view.dispatchConfigurationChanged(view.getResources().getConfiguration());
@@ -406,15 +513,16 @@ final class WebNode {
 
     /** Whether the view may go to url at the top level, as driver.WebConfig.Navigable says for the page, or for source as SourceNavigable does for the app, whose own pages are not held to the schemes. */
     private boolean navigable(String url, boolean source) {
-        if (!restricted) return true;
+        Limits limits = this.limits;
+        if (limits == null) return true;
         android.net.Uri uri = android.net.Uri.parse(url);
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         switch (scheme) {
             case "about": case "data": case "blob":
                 if (source) return true;
-                for (String allowed : schemes) if (allowed.equals(scheme)) return true;
+                for (String allowed : limits.schemes) if (allowed.equals(scheme)) return true;
                 return false;
-            case "http": case "https": return allowsHost(hosts, uri.getHost());
+            case "http": case "https": return allowsHost(limits.hosts, uri.getHost());
             default: return false;
         }
     }
@@ -432,12 +540,43 @@ final class WebNode {
                 new Navigation(url, "", false, false, false), "", 0);
     }
 
+    /** WebConfig's hosts and schemes. */
+    private static final class Limits {
+        final String[] hosts, schemes;
+
+        Limits(String[] hosts, String[] schemes) {
+            this.hosts = hosts;
+            this.schemes = schemes;
+        }
+    }
+
+    /** Whether url is of a host the top level may not go to. Any thread. */
+    private boolean strays(String url) {
+        String scheme = WebDownload.schemeOf(url);
+        return (scheme.equals("http") || scheme.equals("https")) && !navigable(url, true);
+    }
+
+    /** Takes the view off the page at url for about:blank and reports it, if url is of a host the top level may not go to; reports whether it is. WebView asks shouldOverrideUrlLoading about no POST, nor a redirect that keeps one, so the page is refused as it starts: it hears no load of it, and gets no bridge and no script. */
+    private boolean leave(String url) {
+        if (!strays(url)) return false;
+        if (url.equals(leaving)) return true;
+        leaving = url;
+        page = null;
+        pendingHtmlPage = null;
+        pendingInjectedBefore = false;
+        pendingDownloadNames = false;
+        reportRefused(url);
+        view.loadUrl("about:blank");
+        return true;
+    }
+
     private final class Client extends WebViewClient {
-        /** Refuses, with a 403 and no body, a subresource driver.WebConfig.Subresources does not allow. WebView asks here on a thread of its own for every request but data: and blob: URLs and WebSockets, which it loads whatever the policy says. */
+        /** Refuses, with a 403 and no body, a page strays names, which onPageStarted then leaves, and a subresource driver.WebConfig.Subresources does not allow. WebView asks here on a thread of its own for every request but data: and blob: URLs and WebSockets, which it loads whatever the policy says, but only for the first URL of a redirected one. */
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
             if (destroyed || web != view) return null;
-            if (request.isForMainFrame() || subresourceAllowed(request.getUrl().toString())) return null;
+            String url = request.getUrl().toString();
+            if (request.isForMainFrame() ? !strays(url) : subresourceAllowed(url)) return null;
             return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", new HashMap<>(), new java.io.ByteArrayInputStream(new byte[0]));
         }
 
@@ -457,6 +596,12 @@ final class WebNode {
             if (destroyed || web != view) return;
             terminated = false;
             media.leave();
+            if (leave(url)) {
+                dropBlobs();
+                return;
+            }
+            left = leaving != null && url.equals("about:blank");
+            leaving = null;
             // android.webkit cannot run a script at document start: only androidx's WebViewCompat.addDocumentStartJavaScript can, which the runtime does without. The bridge, then the app's script before content, run as the page starts instead, so a page's earliest scripts may run before them.
             // This runs after the page at url committed, and evaluateJavascript reaches the page committed last. The view shows url, or for HTML loadDataWithBaseURL loaded, whose commit is a data: URL, the history URL. Showing another URL, it has committed another page since, whose own start comes next, or the app started a load of the URL it shows, which the page here would report until it commits: so then no page gets a bridge.
             String shown = web.getUrl();
@@ -476,17 +621,28 @@ final class WebNode {
                 if (!injectedBefore.isEmpty()) web.evaluateJavascript(injectedBefore, null);
                 if (!downloadDir.isEmpty() || downloadStart) web.evaluateJavascript(DOWNLOAD_NAMES, null);
             }
-            // A blob: URL lives as long as its document: the page leaving takes the downloads still reading theirs.
-            for (BlobAnswer waiting : new java.util.ArrayList<>(blobs.values())) {
-                waiting.answer(null, "", "", "The page left before its blob: download was read.");
-            }
-            blobs.clear();
+            dropBlobs();
             state(Protocol.EVENT_LOAD_START, url, true);
+        }
+
+        /** Hears each change of the page's history: a whole page's, which its start and finish report too, and a history.pushState's or a fragment's, which nothing else does. */
+        @Override
+        public void doUpdateVisitedHistory(WebView web, String url, boolean isReload) {
+            // HTML the app loaded commits as a data: URL.
+            changed(web, url.startsWith("data:") ? told.url : url);
         }
 
         @Override
         public void onPageFinished(WebView web, String url) {
             if (destroyed || web != view || terminated) return;
+            if (leaving != null) {
+                if (!url.equals("about:blank")) return;
+                // Older WebViews tell of no about:blank's start.
+                leaving = null;
+                left = true;
+            }
+            // A redirect shouldOverrideUrlLoading refused, which older WebViews finish: the page before stays.
+            if (strays(url) && !url.equals(web.getUrl())) return;
             pendingHtmlPage = null;
             pendingInjectedBefore = false;
             pendingDownloadNames = false;
@@ -500,6 +656,7 @@ final class WebNode {
             if (destroyed || web != view || terminated) return;
             if (request == null || !request.isForMainFrame()) return;
             String url = request.getUrl() != null ? request.getUrl().toString() : "";
+            if (leave(url)) return;
             Navigation nav = new Navigation(url, "", false, false, false);
             if (error == null) {
                 reporter.error("", nav, "", 0);
@@ -515,6 +672,14 @@ final class WebNode {
             if (web == view && !destroyed) gone(web, detail != null && detail.didCrash());
             return true;
         }
+    }
+
+    /** Fails the downloads still reading a blob: URL, which lives as long as its document, as the page leaves. */
+    private void dropBlobs() {
+        for (BlobAnswer waiting : new java.util.ArrayList<>(blobs.values())) {
+            waiting.answer(null, "", "", "The page left before its blob: download was read.");
+        }
+        blobs.clear();
     }
 
     /** A download waiting for the app's decision: its URL, and what saves it to the file the app names. */
@@ -750,10 +915,78 @@ final class WebNode {
 
     /** Reports the page's state as kind and as a navigation state change. */
     private void state(int kind, String url, boolean loading) {
-        Navigation nav = new Navigation(url != null ? url : "", Objects.toString(view.getTitle(), ""),
-                loading, view.canGoBack(), view.canGoForward());
-        reporter.report(kind, "", nav);
-        reporter.report(Protocol.EVENT_NAVIGATION_STATE_CHANGE, "", nav);
+        told = navigation(url != null ? url : "", loading);
+        reporter.report(kind, "", told);
+        reporter.report(Protocol.EVENT_NAVIGATION_STATE_CHANGE, "", told);
+    }
+
+    private Navigation navigation(String url, boolean loading) {
+        String title = Objects.toString(view.getTitle(), "");
+        // WebView calls a page by its URL, with or without the scheme, until it has a title, which other engines leave empty.
+        if (!title.isEmpty() && (url.equals(title) || url.endsWith("://" + title) || url.endsWith("://" + title + "/"))) title = "";
+        return new Navigation(url, title, loading, view.canGoBack(), view.canGoForward());
+    }
+
+    /** Reports the page at url, whose title or history changed without a load of its own, unless that changes nothing the app was told. */
+    private void changed(WebView web, String url) {
+        if (destroyed || web != view || terminated || leaving != null || strays(url)) return;
+        Navigation now = navigation(url, told.loading);
+        if (now.url.equals(told.url) && now.title.equals(told.title) && now.canGoBack == told.canGoBack && now.canGoForward == told.canGoForward) return;
+        told = now;
+        reporter.report(Protocol.EVENT_NAVIGATION_STATE_CHANGE, "", now);
+    }
+
+    /** Says whether the app hears new-window requests. */
+    void opensWindows(boolean hears) {
+        if (hears == opensWindows) return;
+        opensWindows = hears;
+        if (view != null) view.getSettings().setSupportMultipleWindows(hears);
+    }
+
+    /** Answers a new-window request with a WebView that never shows: Android tells the URL only to the window's own WebView, which gives it to the app and is gone. */
+    private boolean createWindow(WebView web, boolean userGesture, Message answer) {
+        if (destroyed || web != view || !opensWindows) return false;
+        closePopup();
+        WebView window = new WebView(themed);
+        popup = window;
+        window.setWebViewClient(new WebViewClient() {
+            private boolean asked;
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
+                ask(request.getUrl().toString());
+                return true;
+            }
+
+            // WebView does not ask about every first URL, such as a form's POST.
+            @Override
+            public void onPageStarted(WebView web, String url, Bitmap favicon) {
+                if (!url.equals("about:blank")) ask(url);
+            }
+
+            private void ask(String url) {
+                if (asked || destroyed || popup != window) return;
+                asked = true;
+                window.stopLoading();
+                // Not from within its own callback.
+                ui.post(() -> {
+                    if (popup == window) closePopup();
+                });
+                if (navigable(url)) reporter.openWindow(url, userGesture);
+                else reportRefused(url);
+            }
+        });
+        ((WebView.WebViewTransport) answer.obj).setWebView(window);
+        answer.sendToTarget();
+        return true;
+    }
+
+    private void closePopup() {
+        WebView window = popup;
+        popup = null;
+        if (window == null) return;
+        window.setWebViewClient(new WebViewClient());
+        window.destroy();
     }
 
     /** Applies an ItemWeb's fields, in the order android.go writes them. */
@@ -768,15 +1001,13 @@ final class WebNode {
         String userAgent = Protocol.readString(in), userAgentSuffix = Protocol.readString(in);
         int flags = in.readUnsignedByte();
         boolean noScroll = Protocol.flag(flags, 0), noJavaScript = Protocol.flag(flags, 1);
-        restricted = Protocol.flag(flags, 2);
+        boolean restricted = Protocol.flag(flags, 2);
         boolean incognito = Protocol.flag(flags, 3);
         boolean pinchZoom = Protocol.flag(flags, 6);
         media.configure((Protocol.flag(flags, 4) ? WebMedia.MICROPHONE : 0)
                 | (Protocol.flag(flags, 5) ? WebMedia.CAMERA : 0));
-        String hosts = Protocol.readString(in).trim();
-        this.hosts = hosts.isEmpty() ? new String[0] : hosts.split(" +");
-        String schemes = Protocol.readString(in).trim().toLowerCase(Locale.ROOT);
-        this.schemes = schemes.isEmpty() ? new String[0] : schemes.split(" +");
+        String[] hosts = split(Protocol.readString(in)), schemes = split(Protocol.readString(in).toLowerCase(Locale.ROOT));
+        limits = restricted ? new Limits(hosts, schemes) : null;
         this.downloadDir = Protocol.readString(in);
         int headerCount = in.readInt();
         Map<String, String> headers = new HashMap<>();
@@ -793,6 +1024,12 @@ final class WebNode {
         }
         int moreFlags = readCheckpoint ? in.readUnsignedByte() : 0;
         boolean preserveState = Protocol.flag(moreFlags, 0);
+        if (view == null) {
+            // Nothing can show the source, which the app hears once, as the view is made.
+            if (!configured) reportMissing(src);
+            configured = true;
+            return;
+        }
         // It holds for the whole process, so another view that does not ask for it never turns it off.
         if (Protocol.flag(moreFlags, 1)) WebView.setWebContentsDebuggingEnabled(true);
         downloadStart = Protocol.flag(moreFlags, 2);
@@ -854,7 +1091,7 @@ final class WebNode {
      * Form data is explicitly cleared so sensitive input values are never persisted.
      */
     NativeStateStore.WebCheckpoint checkpoint(boolean storeEnabled) {
-        if (!storeEnabled || !preserveState || incognito || destroyed || !configured) return null;
+        if (!storeEnabled || !preserveState || incognito || destroyed || !configured || view == null) return null;
         try {
             view.clearFormData();
         } catch (RuntimeException ignored) {
@@ -877,7 +1114,7 @@ final class WebNode {
     private boolean restoreCheckpoint(NativeStateStore.WebCheckpoint cp) {
         if (cp == null || !(cp.savedState instanceof Bundle)) return false;
         // Restoring loads the page saved, so one refused leaves the source to load instead.
-        if (restricted && (cp.url.isEmpty() || refuses(cp.url))) return false;
+        if (limits != null && (cp.url.isEmpty() || refuses(cp.url))) return false;
         try {
             WebBackForwardList list = view.restoreState((Bundle) cp.savedState);
             return list != null && list.getSize() > 0;
@@ -983,6 +1220,12 @@ final class WebNode {
     /** Goes back (-1) or forward (1) in the view's history, unless the config refuses the entry there. */
     private void step(int by) {
         WebBackForwardList list = view.copyBackForwardList();
+        // Back from the about:blank the view left a refused page for goes to the page before that one.
+        int before = list.getCurrentIndex() - 2;
+        if (by < 0 && left && before >= 0 && strays(list.getItemAtIndex(before + 1).getUrl())) {
+            if (!refuses(list.getItemAtIndex(before).getUrl())) view.goBackOrForward(-2);
+            return;
+        }
         boolean refused = false;
         for (int i = list.getCurrentIndex() + by; i >= 0 && i < list.getSize(); i += by) {
             refused |= !navigable(list.getItemAtIndex(i).getUrl(), true);
@@ -999,6 +1242,7 @@ final class WebNode {
 
     /** Does a core.WebCommand, with value for messages and scripts, and for WebLoad the source's URL, with its HTML and base URL. */
     void command(int command, String value, String loadHTML, String loadBaseURL) {
+        if (view == null) return; // the placeholder has no page
         switch (command) {
             case Protocol.WEB_RELOAD: reload(); break;
             case Protocol.WEB_GO_BACK: step(-1); break;
@@ -1007,6 +1251,7 @@ final class WebNode {
             // Go writes the script dispatching a message as the value.
             case Protocol.WEB_POST_MESSAGE:
             case Protocol.WEB_INJECT_JAVASCRIPT:
+                if (leaving != null) break; // meant for the page before
                 view.evaluateJavascript(value, null);
                 break;
             case Protocol.WEB_LOAD:
@@ -1022,6 +1267,10 @@ final class WebNode {
             done.accept(null, Protocol.NO_WEB_SNAPSHOT);
             return;
         }
+        if (view == null) {
+            done.accept(null, missing);
+            return;
+        }
         if (destroyed || view.getWidth() <= 0 || view.getHeight() <= 0) {
             done.accept(null, "android: the web view has no size");
             return;
@@ -1033,17 +1282,27 @@ final class WebNode {
      * Puts the page's fullscreen {@code customView} over the root view of the
      * window this web view is in, above the app, and hides the system bars.
      * Refused (calling {@code callback.onCustomViewHidden()}) if another web
-     * view already holds fullscreen or this web view is not attached.
+     * view already holds fullscreen or this web view is not attached or hidden.
      */
     private void enterFullScreen(View customView, WebChromeClient.CustomViewCallback callback) {
         if (callback == null) return;
         View root = view != null ? view.getRootView() : null;
         if (destroyed || terminated || customView == null || fullScreen != null || reporter.hasFullScreenWeb()
-                || view == null || !view.isAttachedToWindow() || !(root instanceof ViewGroup)) {
+                || view == null || !view.isAttachedToWindow() || !(root instanceof ViewGroup) || hidden()) {
             callback.onCustomViewHidden();
             return;
         }
-        FrameLayout cover = new FrameLayout(view.getContext());
+        FrameLayout cover = new FrameLayout(view.getContext()) {
+            /** Takes Back, which comes as a key below API 33 and in activities without back callbacks, before the activity hears it, and Escape, which leaves fullscreen in every browser, before the page does. */
+            @Override
+            public boolean dispatchKeyEvent(KeyEvent e) {
+                boolean leaves = e.getKeyCode() == KeyEvent.KEYCODE_BACK || e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+                        && !e.isCtrlPressed() && !e.isAltPressed() && !e.isMetaPressed();
+                if (!leaves) return super.dispatchKeyEvent(e);
+                if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) leaveFullScreen(false);
+                return true;
+            }
+        };
         cover.setBackgroundColor(Color.BLACK);
         // Touches the page's view leaves stop here, never reaching the app underneath.
         cover.setClickable(true);
@@ -1053,30 +1312,48 @@ final class WebNode {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         fullScreen = cover;
         fullScreenExit = callback;
-        barsBefore = hideSystemBars(root);
+        barsBefore = reporter.overlay() ? null : hideSystemBars(root);
+        focusedBefore = view.hasFocus();
         customView.requestFocus();
         reporter.fullScreen(true);
     }
 
-    /** Ends HTML fullscreen from the app's side (Back, detach, or destroy); notifies the page via its callback. */
-    void leaveFullScreen() {
+    /** Whether the app or its host hides the web view or a view around it. The window's root does not count: the system hides that of a stopped activity, which comes back in fullscreen. */
+    private boolean hidden() {
+        View root = view.getRootView();
+        for (View v = view; v != null && v != root; ) {
+            if (v.getVisibility() != View.VISIBLE) return true;
+            v = v.getParent() instanceof View ? (View) v.getParent() : null;
+        }
+        return false;
+    }
+
+    /** Ends HTML fullscreen from the app's side (Back, a hidden, detached or destroyed view, a renderer that is gone); notifies the page via its callback. detaching says that the window's views are being detached, when none may be removed. */
+    void leaveFullScreen(boolean detaching) {
         WebChromeClient.CustomViewCallback exit = fullScreenExit;
-        endFullScreen();
+        endFullScreen(detaching);
         if (exit != null) exit.onCustomViewHidden();
     }
 
     /** Removes the fullscreen cover and restores the window's system bars. */
-    private void endFullScreen() {
+    private void endFullScreen(boolean detaching) {
         FrameLayout cover = fullScreen;
         if (cover == null) return;
         fullScreen = null;
         fullScreenExit = null;
         int[] bars = barsBefore;
         barsBefore = null;
+        if (focusedBefore && view != null && !detaching) view.requestFocus();
         if (cover.getParent() instanceof ViewGroup) {
             ViewGroup root = (ViewGroup) cover.getParent();
-            root.removeView(cover);
             restoreSystemBars(root, bars);
+            if (detaching) {
+                // The root may be going through its children right now.
+                cover.setVisibility(View.GONE);
+                ui.post(() -> root.removeView(cover));
+            } else {
+                root.removeView(cover);
+            }
         }
         reporter.fullScreen(false);
     }
@@ -1121,7 +1398,7 @@ final class WebNode {
 
     /** Stops the page and frees the WebView. */
     void destroy() {
-        leaveFullScreen();
+        leaveFullScreen(false);
         destroyed = true;
         terminated = false;
         generation++;
@@ -1133,6 +1410,8 @@ final class WebNode {
         pendingDownloadNames = false;
         blobs.clear();
         undecided.clear();
+        closePopup();
+        if (view == null) return;
         // Detach clients and interfaces before stopLoading so teardown never emits
         // late error, navigation, or render-process-gone callbacks.
         view.setWebViewClient(new WebViewClient());

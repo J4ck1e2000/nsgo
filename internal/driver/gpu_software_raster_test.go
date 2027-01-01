@@ -838,8 +838,8 @@ func TestSoftwareIRFieldCountArrayBounds(t *testing.T) {
 			if len(rem) != 0 {
 				t.Fatalf("resetIRVal left %d unused slots, want 0", len(rem))
 			}
-			if tc.want == 0 && (len(v.fields) != 0 || v.borrowed) {
-				t.Fatalf("zero-sized array produced fields=%d borrowed=%v, want 0/false", len(v.fields), v.borrowed)
+			if tc.want == 0 && len(v.fields) != 0 {
+				t.Fatalf("zero-sized array produced fields=%d, want 0", len(v.fields))
 			}
 		})
 	}

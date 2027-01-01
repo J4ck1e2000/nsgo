@@ -147,13 +147,17 @@ func layOutBars(all []*barEntry) *barLayout {
 			piles = append(piles, pile)
 		}
 		// Rows past the first bar's: the stack's constant base.
-		for len(pile.ends) < len(values) {
+		if need := len(values) - len(pile.ends); need > 0 {
 			o := nan
 			if pile.hasFloor {
 				o = pile.floor
 			}
-			pile.ends = append(pile.ends, o)
-			pile.origins = append(pile.origins, o)
+			pile.ends = slices.Grow(pile.ends, need)
+			pile.origins = slices.Grow(pile.origins, need)
+			for range need {
+				pile.ends = append(pile.ends, o)
+				pile.origins = append(pile.origins, o)
+			}
 		}
 		segments := make([][2]float64, len(values))
 		for i, v := range values {
@@ -300,15 +304,18 @@ func (b Bar) Render(cx *core.Scope) core.Node {
 		if !ok {
 			return valuePose{}, false
 		}
-		rows := make([][]float64, len(place.segments))
+		n := len(place.segments)
+		data := make([]float64, n*3)
+		nan := math.NaN()
 		for row, seg := range place.segments {
-			origin := math.NaN()
+			origin := nan
 			if row < len(place.origins) {
 				origin = place.origins[row]
 			}
-			rows[row] = []float64{seg[0], seg[1], origin}
+			off := row * 3
+			data[off], data[off+1], data[off+2] = seg[0], seg[1], origin
 		}
-		return valuePose{rows: rows}, true
+		return valuePose{stride: 3, data: data}, true
 	})
 	warned := false
 	geometry := core.NewMemoFunc(cx, func() *barGeometry {
@@ -340,7 +347,17 @@ func (b Bar) Render(cx *core.Scope) core.Node {
 			return nil
 		}
 		group := band.groups(l.slots)
-		g := &barGeometry{across: on == axisX, axis: on, step: band.stepSize(), rows: band.len}
+		slot, okSlot := group.startOf(place.slot)
+		groupW := group.width()
+		bandStep := band.stepSize()
+		bandW := band.width()
+		bandFullW := band.fullWidth()
+		bandFirst := band.start + (band.diff-bandStep*(float32(band.len)-band.paddingInner))/2 + (bandFullW-bandW)/2
+		nRows := m.to.numRows()
+		g := &barGeometry{across: on == axisX, axis: on, step: bandStep, rows: band.len, bars: make([]barRect, 0, nRows)}
+		if !okSlot {
+			return g
+		}
 		var from func(int) int
 		if m.moving {
 			from = m.from.match(m.to)
@@ -353,19 +370,26 @@ func (b Bar) Render(cx *core.Scope) core.Node {
 			b, ok2 := valueMap.tick(r[1])
 			return a, b, ok1 && ok2
 		}
-		for row, r := range m.to.rows {
-			start, ok1 := band.startOf(row)
-			slot, ok2 := group.startOf(place.slot)
-			center, ok3 := band.center(row)
-			to0, to1, ok4 := ends(r)
-			origin, ok5 := valueMap.tick(r[2])
-			if !(ok1 && ok2 && ok3 && ok4 && ok5) {
+		for row := range nRows {
+			if row >= band.len {
 				continue
 			}
-			rect := barRect{row, start + slot, group.width(), center, to0, to1, origin, [2]float32{origin, origin}}
+			bandPlace := row
+			if band.reverse {
+				bandPlace = band.len - 1 - row
+			}
+			start := bandFirst + float32(bandPlace)*bandStep
+			center := start + bandW/2
+			r := m.to.row(row)
+			to0, to1, ok4 := ends(r)
+			origin, ok5 := valueMap.tick(r[2])
+			if !(ok4 && ok5) {
+				continue
+			}
+			rect := barRect{row, start + slot, groupW, center, to0, to1, origin, [2]float32{origin, origin}}
 			if from != nil {
 				if i := from(row); i >= 0 {
-					if a, b, ok := ends(m.from.rows[i]); ok {
+					if a, b, ok := ends(m.from.row(i)); ok {
 						rect.was = [2]float32{a, b}
 					}
 				}

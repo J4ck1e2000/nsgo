@@ -16,6 +16,8 @@ type Device struct {
 }
 
 // Devices lists the inputs the app can record from, the system's default among them, in the system's order. It lists them on macOS, Windows, Linux, Android, the web, and the fake's while nsgotest's fake microphone is connected; elsewhere (including iOS, whose preferred input is session-wide) it lists none, so only the default input records there. Listing needs no permission.
+//
+// On Linux it waits 3 seconds at most for a sound server that does not answer, then returns the inputs it listed last, none if there was no list yet. WatchDevices hears of the inputs once the server answers.
 func Devices() []Device {
 	if reachable() {
 		return recorderDevices()
@@ -23,9 +25,8 @@ func Devices() []Device {
 	return systemDevices()
 }
 
-// hasDevice says the system lists an input with id.
-func hasDevice(id string) bool {
-	return slices.ContainsFunc(systemDevices(), func(d Device) bool { return d.ID == id })
+func containsDevice(devices []Device, id string) bool {
+	return slices.ContainsFunc(devices, func(d Device) bool { return d.ID == id })
 }
 
 var deviceWatchers struct {

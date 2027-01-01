@@ -119,20 +119,34 @@ func placedCells(p cellPose, size core.Size, limits [2]float32) []cellPlaced {
 	return out
 }
 
-// boxDistance is the distance from at to the box, 0 inside.
-func boxDistance(b core.Bounds, at core.Point) float32 {
-	dx := max(float64(b.Origin.X-at.X), float64(at.X-b.Origin.X-b.Size.Width), 0)
-	dy := max(float64(b.Origin.Y-at.Y), float64(at.Y-b.Origin.Y-b.Size.Height), 0)
-	return float32(math.Hypot(dx, dy))
-}
-
 // cellAt is the cell under at, or the nearest within reach of it, so the
 // hover stays on the grid as the pointer crosses the gaps.
 func cellAt(cells []cellPlaced, at core.Point, reach float32) (int, bool) {
+	atX, atY := float64(at.X), float64(at.Y)
+	reach64 := float64(reach)
 	found, best := -1, float32(math.Inf(1))
+	best2 := math.Inf(1)
 	for _, c := range cells {
-		if d := boxDistance(c.bounds, at); d <= reach && d < best {
+		b := c.bounds
+		dx := max(float64(b.Origin.X)-atX, atX-float64(b.Origin.X+b.Size.Width), 0)
+		if dx > reach64 {
+			continue
+		}
+		dy := max(float64(b.Origin.Y)-atY, atY-float64(b.Origin.Y+b.Size.Height), 0)
+		if dy > reach64 {
+			continue
+		}
+		if dx == 0 && dy == 0 {
+			return c.row, true
+		}
+		d2 := dx*dx + dy*dy
+		if d2 > best2 && found >= 0 {
+			continue
+		}
+		d := float32(math.Sqrt(d2))
+		if d <= reach && d < best {
 			found, best = c.row, d
+			best2 = float64(best) * float64(best)
 		}
 	}
 	return found, found >= 0

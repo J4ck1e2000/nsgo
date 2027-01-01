@@ -36,6 +36,10 @@ const (
 	gstMessageDeviceAdded   = gstMessageExtended + 1
 	gstMessageDeviceRemoved = gstMessageExtended + 2
 	gstMessageDeviceChanged = gstMessageExtended + 7
+	// GStreamer 1.28 starts a device monitor in the background and sends this once it is done.
+	gstMessageDeviceMonitorStarted = gstMessageExtended + 9
+	// GST_CLOCK_TIME_NONE waits without a limit.
+	gstClockTimeNone = 1<<64 - 1
 	// GST_BUFFER_FLAG_GAP is GST_MINI_OBJECT_FLAG_LAST << 7, which is (1 << 4) << 7 (gstbuffer.h).
 	gstBufferFlagGap = 1 << 11
 )
@@ -64,6 +68,7 @@ var (
 	gstBinRemove              func(uintptr, uintptr) int32
 	gstBinRecalculateLatency  func(uintptr) int32
 	gstBusPopFiltered         func(uintptr, uint32) uintptr
+	gstBusTimedPopFiltered    func(uintptr, uint64, uint32) uintptr
 	gstMessageParseError      func(uintptr, *uintptr, uintptr)
 	gstBufferNewAllocate      func(uintptr, uintptr, uintptr) uintptr
 	gstBufferFill             func(uintptr, uintptr, unsafe.Pointer, uintptr) uintptr
@@ -95,6 +100,7 @@ var (
 	gstDeviceMonitorGetBus    func(uintptr) uintptr
 	gstDeviceMonitorStart     func(uintptr) int32
 	gstDeviceMonitorStop      func(uintptr)
+	gstDeviceMonitorAsync     bool // gst_device_monitor_start returns before the monitor has started
 	gstBusAddWatch            func(uintptr, uintptr, uintptr) uint32
 	gstErrorFree              func(uintptr)
 )
@@ -155,6 +161,7 @@ func loadSound() bool {
 			bind(&gstBinRemove, "gst_bin_remove")
 			bind(&gstBinRecalculateLatency, "gst_bin_recalculate_latency")
 			bind(&gstBusPopFiltered, "gst_bus_pop_filtered")
+			bind(&gstBusTimedPopFiltered, "gst_bus_timed_pop_filtered")
 			bind(&gstMessageParseError, "gst_message_parse_error")
 			bind(&gstBufferNewAllocate, "gst_buffer_new_allocate")
 			bind(&gstBufferFill, "gst_buffer_fill")
@@ -192,6 +199,8 @@ func loadSound() bool {
 				tryBind(&gstBusAddWatch, "gst_bus_add_watch")) {
 				gstDeviceMonitorNew = nil
 			}
+			started, err := purego.Dlsym(gst, "gst_message_new_device_monitor_started")
+			gstDeviceMonitorAsync = err == nil && started != 0
 			purego.RegisterLibFunc(&gstAppSrcPushBuffer, app, "gst_app_src_push_buffer")
 			purego.RegisterLibFunc(&gstAppSrcEndOfStream, app, "gst_app_src_end_of_stream")
 			purego.RegisterLibFunc(&gstAppSinkTryPullSample, app, "gst_app_sink_try_pull_sample")
@@ -260,8 +269,10 @@ type gstSoundBuffer struct {
 }
 
 type gstMessageHeader struct {
-	_    [64]byte
-	kind uint32
+	_         [64]byte
+	kind      uint32
+	timestamp uint64
+	src       uintptr
 }
 
 // pushSound copies b into a native buffer that appsrc takes ownership of.
@@ -557,7 +568,11 @@ func setCapsFilterMono(filter uintptr, mono bool) {
 	gstMiniObjectUnref(caps)
 }
 
-func newSoundMixer(ended func(uint32, uint32)) *soundMixer {
+// newSoundMixer opens a mixer that plays to the output device, or to the default one with "".
+func newSoundMixer(device string, ended func(uint32, uint32)) *soundMixer {
+	if device != "" {
+		return soundMixerToWithEnded(deviceSink(device), ended)
+	}
 	var output string
 	for _, name := range []string{"autoaudiosink", "pipewiresink", "pulsesink", "alsasink"} {
 		if factory := gstElementFactoryFind(cstr(name)); factory != 0 {
@@ -581,11 +596,17 @@ func soundMixerTo(output string) *soundMixer {
 	return soundMixerToWithEnded(output, nil)
 }
 
-func soundMixerToWithEnded(output string, ended func(uint32, uint32)) *soundMixer {
-	desc := "audiotestsrc is-live=true wave=sine freq=0 samplesperbuffer=480 ! " + soundCaps +
-		" ! audiomixer name=mixer ignore-inactive-pads=true ! " + monoFilterDesc(false) + " ! " +
+// soundMixerDesc describes the mixer's pipeline, which plays the silence of source until voices join it.
+//
+// Do not set audiomixer's ignore-inactive-pads: with it a timeout before the source's first buffer, which a busy machine can bring, finds no pad it counts, so the mixer ends its stream and the app stays silent from its first sound on, with no error. force-live avoids that too but starts the timeouts before the latency is known, which puts gaps in the first silence. Without either, a pad that has no buffer yet is waited for until the block's deadline, as every pad of a live mixer is.
+func soundMixerDesc(source, output string) string {
+	return source + " ! " + soundCaps +
+		" ! audiomixer name=mixer ! " + monoFilterDesc(false) + " ! " +
 		soundCaps + " ! audioconvert ! audioresample ! " + output
-	pipeline, message := soundPipeline(desc)
+}
+
+func soundMixerToWithEnded(output string, ended func(uint32, uint32)) *soundMixer {
+	pipeline, message := soundPipeline(soundMixerDesc("audiotestsrc is-live=true wave=sine freq=0 samplesperbuffer=480", output))
 	if pipeline == 0 {
 		logging.Errorf("nsgo: sound output: %v", message)
 		return nil

@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/pcmoutput"
+	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 const (
@@ -260,31 +262,49 @@ func pulseCString(p *byte) string {
 	return ""
 }
 
+// audioDevicesWait bounds how long a list of the outputs may take. Listing opens no device, so it needs only the server's own time: some milliseconds, and up to the 2.2 seconds one took to open a USB output, as a server busy with another app's device answers no one meanwhile. A server busy for longer, as one waiting for a Bluetooth headset can be, leaves the last list standing.
+const audioDevicesWait = 3 * time.Second
+
+var pulseOutputs = &syswait.List[driver.AudioOutputDevice]{What: "nsgo: audio: the sound server", Limit: audioDevicesWait, Query: pulseOutputDevices}
+
+var errPulseUnavailable = errors.New("nsgo: audio: no PulseAudio server")
+
 // AudioOutputDevices implements driver.AudioDeviceProvider for the Linux backend
 // by querying PulseAudio (or PipeWire's PulseAudio compatibility layer) sinks.
-func (*window) AudioOutputDevices() []driver.AudioOutputDevice {
-	return pulseOutputDevices()
+func (w *window) AudioOutputDevices() []driver.AudioOutputDevice {
+	devices, _ := w.QueryAudioOutputDevices()
+	return devices
 }
 
-func pulseOutputDevices() []driver.AudioOutputDevice {
+// QueryAudioOutputDevices implements driver.AudioDeviceQuery.
+func (w *window) QueryAudioOutputDevices() ([]driver.AudioOutputDevice, error) {
+	return pulseOutputs.Get(w.quitting(), w, func() {
+		if eng := w.surfaceEngine(); eng != nil {
+			eng.Dispatch(driver.Event{Kind: driver.EventAudio, Data: &driver.AudioEvent{Phase: driver.AudioOutputDevicesChanged}})
+		}
+	})
+}
+
+// pulseOutputDevices asks the server for its sinks and waits for the answer without a limit, which its callers set.
+func pulseOutputDevices() ([]driver.AudioOutputDevice, error) {
 	if !loadPulseAudio() {
-		return nil
+		return nil, errPulseUnavailable
 	}
 	ml := pulseAudio.mainloopNew()
 	if ml == 0 {
-		return nil
+		return nil, errPulseUnavailable
 	}
 	api := pulseAudio.mainloopGetAPI(ml)
 	if api == 0 {
 		pulseAudio.mainloopFree(ml)
-		return nil
+		return nil, errPulseUnavailable
 	}
 	appName := []byte("nsgo\x00")
 	ctx := pulseAudio.contextNew(api, &appName[0])
 	runtime.KeepAlive(appName)
 	if ctx == 0 {
 		pulseAudio.mainloopFree(ml)
-		return nil
+		return nil, errPulseUnavailable
 	}
 	pulseAudio.contextSetStateCallback(ctx, pulseAudio.notifyCB, ml)
 	pulseAudio.mainloopLock(ml)
@@ -293,7 +313,7 @@ func pulseOutputDevices() []driver.AudioOutputDevice {
 		pulseAudio.contextUnref(ctx)
 		pulseAudio.mainloopUnlock(ml)
 		pulseAudio.mainloopFree(ml)
-		return nil
+		return nil, errPulseUnavailable
 	}
 	cleanup := func() {
 		pulseAudio.contextSetStateCallback(ctx, 0, 0)
@@ -305,7 +325,7 @@ func pulseOutputDevices() []driver.AudioOutputDevice {
 	}
 	if pulseAudio.contextConnect(ctx, nil, 0, 0) < 0 {
 		cleanup()
-		return nil
+		return nil, errPulseUnavailable
 	}
 	for {
 		st := pulseAudio.contextGetState(ctx)
@@ -314,7 +334,7 @@ func pulseOutputDevices() []driver.AudioOutputDevice {
 		}
 		if st == paContextFailed || st == paContextTerminated {
 			cleanup()
-			return nil
+			return nil, errPulseUnavailable
 		}
 		pulseAudio.mainloopWait(ml)
 	}
@@ -341,14 +361,18 @@ func pulseOutputDevices() []driver.AudioOutputDevice {
 	waitOp(pulseAudio.contextGetServerInfo(ctx, pulseAudio.serverCB, id))
 	state.done = false
 	waitOp(pulseAudio.contextGetSinkInfoList(ctx, pulseAudio.sinkListCB, id))
+	lost := pulseAudio.contextGetState(ctx) != paContextReady
 	cleanup()
+	if lost {
+		return nil, errPulseUnavailable
+	}
 
 	for i := range state.devices {
 		if state.devices[i].ID == state.defaultSink {
 			state.devices[i].Default = true
 		}
 	}
-	return state.devices
+	return state.devices, nil
 }
 
 // openPulseAudioOutput opens a pull PCM output targeting a specific PulseAudio
@@ -357,7 +381,7 @@ func openPulseAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error
 	if !loadPulseAudio() {
 		return nil, driver.ErrAudioNoDevice
 	}
-	if !slices.ContainsFunc(pulseOutputDevices(), func(d driver.AudioOutputDevice) bool { return d.ID == c.Device }) {
+	if devices, _ := pulseOutputDevices(); !slices.ContainsFunc(devices, func(d driver.AudioOutputDevice) bool { return d.ID == c.Device }) {
 		return nil, driver.ErrAudioNoDevice
 	}
 

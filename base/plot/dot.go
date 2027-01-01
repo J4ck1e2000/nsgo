@@ -148,30 +148,60 @@ func placedDots(plot *plotState, p dotPose, scale ValueScale) []dotPlaced {
 	valuesY := plot.yMapOf(scale)
 	across := yMap.kind == axisBand && xMap.kind != axisBand
 	out := make([]dotPlaced, 0, len(p))
-	for row, s := range p {
-		if !s.shown() {
-			continue
-		}
-		along := func(m axisMap) (float32, bool) {
-			if m.kind == axisLinear && isFinite(s.x) {
-				return m.tick(s.x)
+	needSort := false
+	var prevR float32
+	if across {
+		linearY := yMap.kind == axisLinear
+		for row, s := range p {
+			if !s.shown() {
+				continue
 			}
-			return m.tick(float64(row))
+			x, okX := xMap.tick(s.value)
+			if !okX {
+				continue
+			}
+			v := float64(row)
+			if linearY && isFinite(s.x) {
+				v = s.x
+			}
+			y, okY := yMap.tick(v)
+			if !okY {
+				continue
+			}
+			if len(out) > 0 && s.r > prevR {
+				needSort = true
+			}
+			prevR = s.r
+			out = append(out, dotPlaced{row, x, y, s.r})
 		}
-		var x, y float32
-		var okX, okY bool
-		if across {
-			x, okX = xMap.tick(s.value)
-			y, okY = along(yMap)
-		} else {
-			x, okX = along(xMap)
-			y, okY = valuesY.tick(s.value)
-		}
-		if okX && okY {
+	} else {
+		linearX := xMap.kind == axisLinear
+		for row, s := range p {
+			if !s.shown() {
+				continue
+			}
+			v := float64(row)
+			if linearX && isFinite(s.x) {
+				v = s.x
+			}
+			x, okX := xMap.tick(v)
+			if !okX {
+				continue
+			}
+			y, okY := valuesY.tick(s.value)
+			if !okY {
+				continue
+			}
+			if len(out) > 0 && s.r > prevR {
+				needSort = true
+			}
+			prevR = s.r
 			out = append(out, dotPlaced{row, x, y, s.r})
 		}
 	}
-	slices.SortStableFunc(out, func(a, b dotPlaced) int { return cmp.Compare(b.r, a.r) })
+	if needSort {
+		slices.SortStableFunc(out, func(a, b dotPlaced) int { return cmp.Compare(b.r, a.r) })
+	}
 	return out
 }
 
@@ -179,11 +209,28 @@ func placedDots(plot *plotState, p dotPose, scale ValueScale) []dotPlaced {
 // only dots whose edge is reach from at at most count, and on a tie the one
 // drawn last.
 func dotAt(dots []dotPlaced, at core.Point, reach float32) (int, bool) {
+	atX, atY := float32(at.X), float32(at.Y)
 	found, best := -1, float32(math.Inf(1))
-	for _, d := range slices.Backward(dots) {
-		center := float32(math.Hypot(float64(d.x-float32(at.X)), float64(d.y-float32(at.Y))))
+	best2 := math.Inf(1)
+	for i := len(dots) - 1; i >= 0; i-- {
+		d := &dots[i]
+		limit := d.r + reach
+		dx := d.x - atX
+		if dx > limit || dx < -limit {
+			continue
+		}
+		dy := d.y - atY
+		if dy > limit || dy < -limit {
+			continue
+		}
+		dist2 := float64(dx)*float64(dx) + float64(dy)*float64(dy)
+		if dist2 > best2 && found >= 0 {
+			continue
+		}
+		center := float32(math.Sqrt(dist2))
 		if center-d.r <= reach && center < best {
 			found, best = d.row, center
+			best2 = float64(best) * float64(best)
 		}
 	}
 	return found, found >= 0
@@ -330,6 +377,48 @@ func (t Dot) Render(cx *core.Scope) core.Node {
 		dim := min(max(t.HoverDim, 0), 1)
 		if plot.noHover {
 			dim = 0
+		}
+		if !m.moving {
+			if !appearing && !xMoving && !yMoving && dim == 0 {
+				for _, b := range to {
+					if hasColors {
+						var c core.Color
+						if b.row < len(colors) {
+							c = colors[b.row]
+						}
+						d.FillFromView(paintOf(c, core.PaintCurrentColor))
+					}
+					d.BeginPath().Arc(b.x, b.y, b.r, 0, 2*math.Pi, false).Fill().Stroke()
+				}
+				return
+			}
+			for _, b := range to {
+				x, y, r := constNum(b.x), constNum(b.y), constNum(b.r)
+				if appearing {
+					r = r.mul(nodeNum(plot.grown(b.row, count, t.Stagger)))
+				}
+				if xMoving {
+					x = plot.xTween.shownNum(x)
+				}
+				if yMoving {
+					y = yTween.shownNum(y)
+				}
+				if dim > 0 {
+					setAlpha(d, plot.indexOpacity(hoveredAt, dim, b.row))
+				}
+				if hasColors {
+					var c core.Color
+					if b.row < len(colors) {
+						c = colors[b.row]
+					}
+					d.FillFromView(paintOf(c, core.PaintCurrentColor))
+				}
+				d.BeginPath()
+				arcTo(d, x, y, r, constNum(0), constNum(2*math.Pi), false)
+				d.Fill()
+				d.Stroke()
+			}
+			return
 		}
 		byRow := func(dots []dotPlaced) map[int]dotPlaced {
 			by := make(map[int]dotPlaced, len(dots))

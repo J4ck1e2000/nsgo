@@ -233,6 +233,7 @@ func (a Area) Render(cx *core.Scope) core.Node {
 			d.FillBackgroundFromView(area)
 		}))
 	}
+	var fillPath, strokePath core.Path
 	children = append(children, markCanvas(plot, bleed, part{}, func(d *core.Drawing, plot *plotState, b float32) {
 		initial := core.PaintCurrentColor
 		if hasBackground {
@@ -248,11 +249,36 @@ func (a Area) Render(cx *core.Scope) core.Node {
 		}
 		le := edges.Get()
 		plot.clip(d, b)
+		t := series.progress(e)
+		if t == nil && !plot.xTween.moving.Get() && !plot.yTweenOf(a.Scale).moving.Get() {
+			start := le.top.start()
+			extra := 4
+			if !le.bottom.isEmpty() {
+				extra = le.bottom.opCount() + 3
+			}
+			fillPath.Reset().Grow(le.top.opCount()+extra).MoveTo(float32(start.X), float32(start.Y))
+			le.top.tracePath(&fillPath)
+			if !le.bottom.isEmpty() {
+				end := le.bottom.end()
+				fillPath.LineTo(float32(end.X), float32(end.Y))
+				le.bottom.traceBackPath(&fillPath)
+			} else {
+				floor := base(plot)
+				last := le.top.end()
+				fillPath.LineTo(float32(last.X), floor).LineTo(float32(start.X), floor)
+			}
+			fillPath.ClosePath()
+			d.FillPath(&fillPath, core.NonZero)
+			d.StrokeFromView(core.PaintNone).LineWidthFromView().LineDashFromView()
+			strokePath.Reset().Grow(le.top.opCount()+1).MoveTo(float32(start.X), float32(start.Y))
+			le.top.tracePath(&strokePath)
+			d.StrokePath(&strokePath)
+			return
+		}
 		shape(d, plot, e, le)
 		d.Fill()
 		d.StrokeFromView(core.PaintNone).LineWidthFromView().LineDashFromView()
 		d.BeginPath()
-		t := series.progress(e)
 		if t == nil {
 			start := le.top.start()
 			plot.traced(d, true, a.Scale, func() {

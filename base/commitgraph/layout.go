@@ -49,21 +49,28 @@ type openLine struct {
 // open even as lanes compact, and a merge folds it back into its first parent.
 func Layout(commits []Commit) []Row {
 	rows := make([]Row, len(commits))
-	var previous, current []openLine
+	var prevBuf, curBuf [MaxLines]openLine
+	previous, current := prevBuf[:0], curBuf[:0]
+	const lineChunkSize = 1024
+	var lineSlab []Line
 	for i, commit := range commits {
 		current = current[:0]
 		var first string
 		if len(commit.Parents) > 0 {
 			first = commit.Parents[0]
 		}
+		need := len(previous) + len(commit.Parents) + 1
+		if cap(lineSlab)-len(lineSlab) < need {
+			lineSlab = make([]Line, 0, max(lineChunkSize, need))
+		}
+		lineStart := len(lineSlab)
 		column, id, found := -1, -1, false
 		var used uint64
-		var lines []Line
 		for j, line := range previous {
 			switch {
 			case line.next != commit.Hash:
 				// The line passes this commit: carry it down, compacted.
-				lines = append(lines, Line{line.id, j, len(current), len(current)})
+				lineSlab = append(lineSlab, Line{line.id, j, len(current), len(current)})
 				current = append(current, line)
 				used |= 1 << line.id
 			case !found:
@@ -71,15 +78,15 @@ func Layout(commits []Commit) []Row {
 				// ends at a root commit.
 				found, column, id = true, len(current), line.id
 				if first == "" {
-					lines = append(lines, Line{line.id, j, column, -1})
+					lineSlab = append(lineSlab, Line{line.id, j, column, -1})
 					continue
 				}
 				current = append(current, openLine{first, line.id})
 				used |= 1 << line.id
-				lines = append(lines, Line{line.id, j, column, column})
+				lineSlab = append(lineSlab, Line{line.id, j, column, column})
 			default:
 				// Another child's line to this commit ends at it.
-				lines = append(lines, Line{line.id, j, column, -1})
+				lineSlab = append(lineSlab, Line{line.id, j, column, -1})
 			}
 		}
 		if !found && len(current) < MaxLines {
@@ -89,7 +96,7 @@ func Layout(commits []Commit) []Row {
 			if first != "" {
 				used |= 1 << id
 				current = append(current, openLine{first, id})
-				lines = append(lines, Line{id, -1, column, column})
+				lineSlab = append(lineSlab, Line{id, -1, column, column})
 			}
 		}
 		if column >= 0 {
@@ -99,7 +106,7 @@ func Layout(commits []Commit) []Row {
 				joined := false
 				for k, line := range current {
 					if line.next == parent {
-						lines = append(lines, Line{line.id, -1, column, k})
+						lineSlab = append(lineSlab, Line{line.id, -1, column, k})
 						joined = true
 						break
 					}
@@ -107,10 +114,14 @@ func Layout(commits []Commit) []Row {
 				if !joined && len(current) < MaxLines {
 					lineID := bits.TrailingZeros64(^used)
 					used |= 1 << lineID
-					lines = append(lines, Line{lineID, -1, column, len(current)})
+					lineSlab = append(lineSlab, Line{lineID, -1, column, len(current)})
 					current = append(current, openLine{parent, lineID})
 				}
 			}
+		}
+		var lines []Line
+		if len(lineSlab) > lineStart {
+			lines = lineSlab[lineStart:len(lineSlab):len(lineSlab)]
 		}
 		columns := column + 1
 		for _, line := range lines {
@@ -158,16 +169,19 @@ func Fold(commits []Commit, collapsed map[string]bool) map[string]string {
 			}
 		}
 	}
-	hidden := map[string]string{}
+	hidden := make(map[string]string, len(collapsed)*2)
 	isHidden := make([]bool, len(commits))
-	var queue []int
+	queue := make([]int, 0, 64)
+	var sideBuf [8]int
 	for m, merge := range commits {
 		if !collapsed[merge.Hash] || len(merge.Parents) < 2 || isHidden[m] {
 			continue
 		}
 		queue = queue[:0]
+		side := sideBuf[:0]
 		for _, parent := range merge.Parents[1:] {
 			if j, ok := index[parent]; ok && j > m {
+				side = append(side, j)
 				shownChildren[j]--
 				if shownChildren[j] == 0 && !isHidden[j] {
 					queue = append(queue, j)
@@ -190,10 +204,8 @@ func Fold(commits []Commit, collapsed map[string]bool) map[string]string {
 				}
 			}
 		}
-		for _, parent := range merge.Parents[1:] {
-			if j, ok := index[parent]; ok && j > m {
-				shownChildren[j]++
-			}
+		for _, j := range side {
+			shownChildren[j]++
 		}
 	}
 	return hidden

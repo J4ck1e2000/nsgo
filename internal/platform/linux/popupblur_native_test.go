@@ -3,9 +3,11 @@
 package linux
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"sync"
 	"syscall"
@@ -595,7 +597,7 @@ func regionsContains(m map[uint32][]popupBlurRect, id uint32) bool {
 // TestX11PopupBackdropMaterialSetsBlurBehindRegion exercises Environment.PopupMaterials
 // and _KDE_NET_WM_BLUR_BEHIND_REGION on a real GtkPopover's X11 window:
 //
-//   - bare uncomposited X11 (such as Xvfb) reports PopupMaterials == false;
+//   - X11 with a compositing manager and no window manager reports PopupMaterials == false;
 //   - a composited EWMH WM without _KDE_NET_WM_BLUR_BEHIND_REGION still reports
 //     PopupMaterials == false and leaves the popup's XID without blur hints;
 //   - once the composited WM advertises _KDE_NET_WM_BLUR_BEHIND_REGION in
@@ -623,6 +625,51 @@ func TestX11PopupBackdropMaterialSetsBlurBehindRegion(t *testing.T) {
 	)
 	purego.RegisterLibFunc(&setSelectionOwner, lib, "XSetSelectionOwner")
 	purego.RegisterLibFunc(&getSelectionOwner, lib, "XGetSelectionOwner")
+
+	x := &desktopXlib
+	display := x.openDisplay(nil)
+	if display == 0 {
+		t.Skip("cannot open X11 display")
+	}
+	t.Cleanup(func() { x.closeDisplay(display) })
+	root := x.rootWindow(display)
+	atom := func(name string) uintptr { return x.internAtom(display, cstr(name), 0) }
+	checkAtom := atom("_NET_SUPPORTING_WM_CHECK")
+	cmAtom := atom("_NET_WM_CM_S0")
+
+	// GTK before 4.20 looks for a compositing manager only as it opens the display, so this process stands in as one and a second one runs the test.
+	const composited = "NSGO_TEST_X11_COMPOSITED"
+	if os.Getenv(composited) == "" {
+		// Leave a screen alone that a window manager or a compositing manager already owns.
+		var actualType uintptr
+		var format int32
+		var nItems, after uint
+		var raw *byte
+		x.getProperty(display, root, checkAtom, 0, 1, 0, desktopXAWindow, &actualType, &format, &nItems, &after, &raw)
+		if raw != nil {
+			x.free(raw)
+		}
+		if nItems != 0 || getSelectionOwner(display, cmAtom) != 0 {
+			t.Skip("an external X11 window/compositing manager owns this screen")
+		}
+		cm := x.createWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
+		setSelectionOwner(display, cmAtom, cm, 0)
+		x.sync(display, 0)
+		t.Cleanup(func() {
+			x.destroyWindow(display, cm)
+			x.sync(display, 0)
+		})
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=60s")
+		cmd.Env = append(os.Environ(), composited+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("under a compositing manager: %v\n%s", err, out)
+		}
+		if bytes.Contains(out, []byte("--- SKIP")) {
+			t.Skipf("under a compositing manager:\n%s", out)
+		}
+		return
+	}
 
 	var (
 		scope    *core.Scope
@@ -676,33 +723,9 @@ func TestX11PopupBackdropMaterialSetsBlurBehindRegion(t *testing.T) {
 		t.Skip("runs on X11 display backend")
 	}
 
-	x := &desktopXlib
-	display := x.openDisplay(nil)
-	if display == 0 {
-		t.Skip("cannot open X11 display")
-	}
-	t.Cleanup(func() { x.closeDisplay(display) })
-	root := x.rootWindow(display)
-	atom := func(name string) uintptr { return x.internAtom(display, cstr(name), 0) }
-	checkAtom := atom("_NET_SUPPORTING_WM_CHECK")
 	supportedAtom := atom("_NET_SUPPORTED")
 	currentAtom := atom("_NET_CURRENT_DESKTOP")
-	cmAtom := atom("_NET_WM_CM_S0")
 	blurAtom := atom(x11AtomNameKDEBlurBehindRegion)
-
-	// Skip mutating root properties if an external window manager or
-	// compositing manager already owns the X11 screen.
-	var actualType uintptr
-	var format int32
-	var nItems, after uint
-	var raw *byte
-	x.getProperty(display, root, checkAtom, 0, 1, 0, desktopXAWindow, &actualType, &format, &nItems, &after, &raw)
-	if raw != nil {
-		x.free(raw)
-	}
-	if nItems != 0 || getSelectionOwner(display, cmAtom) != 0 {
-		t.Skip("an external X11 window/compositing manager owns this screen")
-	}
 
 	readPopupMaterials := func() bool {
 		ch := make(chan bool, 1)
@@ -710,12 +733,12 @@ func TestX11PopupBackdropMaterialSetsBlurBehindRegion(t *testing.T) {
 		return <-ch
 	}
 
-	// 1. Bare uncomposited Xvfb: PopupMaterials must be false.
+	// 1. A compositing manager alone: PopupMaterials must be false.
 	if readPopupMaterials() {
-		t.Fatal("PopupMaterials is true on bare uncomposited X11")
+		t.Fatal("PopupMaterials is true without a window manager")
 	}
 
-	// Stand in as a compositing manager + EWMH window manager.
+	// Stand in as an EWMH window manager.
 	wmWin := x.createWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
 	var hasRGBA bool
 	w.onLoop(t, func() {
@@ -729,23 +752,11 @@ func TestX11PopupBackdropMaterialSetsBlurBehindRegion(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		setSelectionOwner(display, cmAtom, 0, 0)
 		for _, prop := range []uintptr{checkAtom, supportedAtom, currentAtom} {
 			x.deleteProperty(display, root, prop)
 		}
 		x.destroyWindow(display, wmWin)
 		x.sync(display, 0)
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			stillComposited := false
-			w.onLoop(t, func() {
-				for gMainContextIteration(0, 0) != 0 {
-				}
-				stillComposited = gdkDisplayIsComposited(gdkDisplayGetDefault()) != 0
-			})
-			if !stillComposited {
-				break
-			}
-		}
 	})
 
 	setWMHints := func(withBlur bool) {
@@ -760,7 +771,6 @@ func TestX11PopupBackdropMaterialSetsBlurBehindRegion(t *testing.T) {
 		x.changeProperty(display, root, supportedAtom, desktopXAAtom, 32, desktopPropModeReplace, &hints[0], int32(len(hints)))
 		desk := 0
 		x.changeProperty(display, root, currentAtom, desktopXACardinal, 32, desktopPropModeReplace, &desk, 1)
-		setSelectionOwner(display, cmAtom, wmWin, 0)
 		x.sync(display, 0)
 	}
 

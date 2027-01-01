@@ -102,41 +102,68 @@ func FormatPercent(lang string, n float64) string {
 // @@+ at least two), sign display (sign-auto, sign-always, sign-except-zero,
 // sign-never) and group-off.
 func FormatNumberSkeleton(lang string, n float64, skeleton string) string {
+	return cldr.FormatNumber(lang, n, parseNumberSkeleton(skeleton))
+}
+
+func parseNumberSkeleton(skeleton string) cldr.NumberOptions {
 	var o cldr.NumberOptions
-	for stem := range strings.FieldsSeq(skeleton) {
-		switch {
-		case stem == "percent":
+	i := 0
+	for i < len(skeleton) {
+		for i < len(skeleton) && isSkeletonSpace(skeleton[i]) {
+			i++
+		}
+		if i >= len(skeleton) {
+			break
+		}
+		start := i
+		for i < len(skeleton) && !isSkeletonSpace(skeleton[i]) {
+			i++
+		}
+		stem := skeleton[start:i]
+		switch stem {
+		case "percent":
 			o.Percent = true
-		case stem == "integer", stem == "precision-integer":
+		case "integer", "precision-integer":
 			o.Integer = true
 			o.MinFraction, o.MaxFraction = 0, 0
-		case stem == "group-off":
+		case "group-off":
 			o.NoGroup = true
-		case stem == "sign-auto":
+		case "sign-auto":
 			o.SignDisplay = SignAuto
-		case stem == "sign-always":
+		case "sign-always":
 			o.SignDisplay = SignAlways
-		case stem == "sign-except-zero":
+		case "sign-except-zero":
 			o.SignDisplay = SignExceptZero
-		case stem == "sign-never":
+		case "sign-never":
 			o.SignDisplay = SignNever
-		case strings.HasPrefix(stem, "."):
-			minFrac := strings.Count(stem[1:], "0")
-			maxFrac := len(stem) - 1
-			if maxFrac == 0 {
-				o.Integer = true
-				o.MinFraction, o.MaxFraction = 0, 0
-			} else {
-				o.Integer = false
-				o.MinFraction, o.MaxFraction = minFrac, maxFrac
-			}
-		case strings.HasPrefix(stem, "@"):
-			if minSig, maxSig, ok := parseSignificantStem(stem); ok {
-				o.MinSignificant, o.MaxSignificant = minSig, maxSig
+		default:
+			if stem[0] == '.' {
+				minFrac := 0
+				for j := 1; j < len(stem); j++ {
+					if stem[j] == '0' {
+						minFrac++
+					}
+				}
+				maxFrac := len(stem) - 1
+				if maxFrac == 0 {
+					o.Integer = true
+					o.MinFraction, o.MaxFraction = 0, 0
+				} else {
+					o.Integer = false
+					o.MinFraction, o.MaxFraction = minFrac, maxFrac
+				}
+			} else if stem[0] == '@' {
+				if minSig, maxSig, ok := parseSignificantStem(stem); ok {
+					o.MinSignificant, o.MaxSignificant = minSig, maxSig
+				}
 			}
 		}
 	}
-	return cldr.FormatNumber(lang, n, o)
+	return o
+}
+
+func isSkeletonSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
 }
 
 func parseSignificantStem(stem string) (minSig, maxSig int, ok bool) {

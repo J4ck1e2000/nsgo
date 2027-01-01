@@ -34,7 +34,7 @@ public final class WebMediaCheck {
         final WebMedia media = new WebMedia(permissions::contains, (wanted, answer) -> {
             prompts.add(wanted);
             answers.add(answer);
-        });
+        }, (params, answer) -> answer.accept(null));
         Fixture(int devices) { media.configure(devices); }
         Request request(String... resources) {
             Request r = new Request(resources);
