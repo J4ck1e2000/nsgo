@@ -201,16 +201,9 @@ final class Services {
         Clipboard.forgetText();
     }
 
-    /** Opens url in the app that handles it; false when none does. */
+    /** Opens url in the app that handles it, or the browser for the app's own http and https links; false when none does. */
     static boolean openURL(Context context, String url) {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            context.startActivity(intent);
-            return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
-            return false;
-        }
+        return OpenURL.open(context, url);
     }
 
     /**
