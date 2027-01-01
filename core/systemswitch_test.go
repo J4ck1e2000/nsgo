@@ -83,3 +83,21 @@ func TestSystemSwitchTakesThePalette(t *testing.T) {
 		t.Fatalf("dynamic theme's switch props %v, want the dark scheme's", props)
 	}
 }
+
+// A switch keeps showing the app's value when OnChange leaves it unchanged.
+func TestSystemSwitchGoesBackWhenTheAppKeepsItsValue(t *testing.T) {
+	for _, os := range []driver.OS{driver.OSMacOS, driver.OSIOS, driver.OSAndroid} {
+		heard := false
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			on := core.NewSignal(cx, false)
+			return core.SystemSwitch{Checked: on.Get, OnChange: func(bool) { heard = true }, Label: "Wi-Fi", TestID: "switch"}
+		}, nsgotest.Environment(driver.Environment{OS: os}))
+		app.Emit("id:switch", "change", true)
+		if !heard {
+			t.Fatalf("%v: OnChange was not called", os)
+		}
+		if got := app.FindMounted("id:switch").NativeProps["checked"]; got != false {
+			t.Fatalf("%v: checked = %v after the app refused the change", os, got)
+		}
+	}
+}

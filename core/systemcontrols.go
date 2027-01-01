@@ -33,7 +33,7 @@ func (s SystemSegmented) Render(cx *Scope) Node { return systemOrNothing(cx, s.T
 
 func (s SystemSegmented) native(cx *Scope) Node {
 	env := cx.Env()
-	return Native{Component: driver.SegmentedComponent, Style: s.Style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, Ref: s.Ref, role: RoleTabList, control: true,
+	return Native{Component: driver.SegmentedComponent, Style: s.Style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, Ref: s.Ref, role: RoleTabList, control: true, changeProp: "selectedIndex",
 		PropsFunc: func() map[string]any {
 			var items []driver.SegmentItem
 			if s.Segments != nil {

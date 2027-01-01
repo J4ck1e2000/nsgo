@@ -50,7 +50,7 @@ func (s SystemSwitch) native(cx *Scope) Node {
 		style.AlignSelf = AlignCenter
 	}
 	return Native{Component: driver.SwitchComponent, Style: style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID,
-		Ref: s.Ref, LabelledBy: s.LabelledBy, Invalid: s.Invalid,
+		Ref: s.Ref, LabelledBy: s.LabelledBy, Invalid: s.Invalid, changeProp: "checked",
 		PropsFunc: func() map[string]any {
 			props := map[string]any{"checked": s.Checked != nil && s.Checked(), "disabled": s.Disabled != nil && s.Disabled()}
 			if s.Size != "" {

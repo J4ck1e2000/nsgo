@@ -276,6 +276,7 @@ func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers
 			a.failWithDumpf("nsgotest: the system switch is disabled: a pressable view that takes no input")
 		}
 		checked, _ := v.NativeProps["checked"].(bool)
+		noteNativeChange(v, "change", !checked)
 		a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: !checked})
 		return
 	}
@@ -1255,6 +1256,7 @@ func (a *App) SelectTab(selector string, index int) {
 		if native != nil {
 			a.target.check(native.SelectTab(v.ID, index))
 		} else if v.NativeProps["selectedIndex"] != index {
+			noteNativeChange(v, "change", index)
 			a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: index})
 		}
 		a.done()
