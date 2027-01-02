@@ -121,8 +121,8 @@ domains:
         fallback: Mobile-only status bar, orientation, and App Clip items are safe no-ops; tvOS focus engine drives navigation.
       watchos:
         status: partial
-        notes: SwiftUI host mounts views, text, images, modals, and frame-clock animations within a screen-sized visibility window; native UIKit/AppKit host views (KindNative), status bar, orientation, and web head items are absent.
-        fallback: KindNative and desktop/web-only chrome items are ignored cleanly without panicking; out-of-viewport scroll children are materialized lazily on demand.
+        notes: SwiftUI host mounts views, text, images, modals, SF Symbol native views, and frame-clock animations within a screen-sized visibility window; custom UIKit/AppKit host views (non-symbol KindNative), status bar, orientation, and web head items are absent.
+        fallback: Non-symbol KindNative items report CodeUnavailable wrapping errors.ErrUnsupported, and desktop/web-only chrome items are ignored cleanly without panicking; out-of-viewport scroll children are materialized lazily on demand.
       android:
         status: supported
         notes: Full Android View mounting over the runtime pipe, predictive back preview, status bar, orientation, animations, and native Android View hosting; Apple-only and web-only chrome items are intentional no-ops.
@@ -196,15 +196,15 @@ domains:
         fallback: Scroll offsets snap to cell coordinates; ItemZoomTo is a safe no-op.
       miniprogram:
         status: partial
-        notes: Uses the host scroll-view component for clipping and scrolling; ItemScrollBy applies non-animated scroll updates and native zoomable scroll views are limited by the host.
-        fallback: Unsupported zoom or inertia behaviors clamp cleanly and report current scroll state without error.
+        notes: Uses the host scroll-view component for clipping, scrolling, ContentInset, custom snapping via ScrollBehavior.SnapTarget on dragend/scrollend, KeyboardDismissMode (OnDrag/Interactive dismiss on drag start), and KeyboardShouldPersistTaps (via WeChat/QQ/Douyin hold-keyboard). ItemScrollBy applies non-animated scroll updates, native zoomable scroll views are limited by the host, DecelerationRate quantizes to WeChat/QQ/Douyin fast-deceleration (iOS-only) and is ignored on Alipay, and Alipay has no hold-keyboard so taps outside inputs still dismiss the keyboard.
+        fallback: Unsupported zoom, intermediate or non-iOS/Alipay deceleration rates, and Alipay tap-persistence keep the host scroll-view's default inertia and keyboard dismissal while clamping cleanly without error.
       minigame:
         status: supported
-        notes: Canvas-backed clipping and smooth momentum/anchored scrolling run directly in the Go engine loop.
+        notes: Canvas-backed clipping and smooth momentum/anchored scrolling run directly in the Go engine loop, applying snapping (SnapTarget), DecelerationRate, ContentInset, KeyboardDismissMode, and KeyboardShouldPersistTaps.
       harmonyos:
         status: partial
-        notes: ArkUI Scroller handles scrolling and sticky offsets; ScrollBehavior's paging and NoScroll are applied, the rest (snapping, NoBounces, insets, deceleration, keyboard dismissal) not yet, and padding-box clipping that preserves outer shadows and smooth mid-fling ItemScrollBy anchoring are tracked in GitHub issues.
-        fallback: Clipping falls back to the node's outer bounds and ItemScrollBy applies a non-animated offset without error; a scroll view ignores the behaviors not yet applied.
+        notes: ArkUI Scroller handles scrolling, sticky offsets, ContentInset, DecelerationRate (mapped to Scroll.friction), custom snapping via ScrollBehavior.SnapPoints (Scroll.scrollSnap), paging, NoScroll, KeyboardDismissMode (OnDrag/Interactive dismiss on drag start), and KeyboardShouldPersistTaps. ArkUI ScrollSnapOptions has no DisableIntervalMomentum option for custom snap points, NoBounces stays ArkUI's edge default, and padding-box clipping that preserves outer shadows and smooth mid-fling ItemScrollBy anchoring are tracked in GitHub issues.
+        fallback: Custom-snap flings with DisableIntervalMomentum may cross multiple snap points (native Paging still stops one viewport per swipe), NoBounces uses ArkUI's default edge behavior, clipping falls back to the node's outer bounds, and ItemScrollBy applies a non-animated offset without error.
 
   focus:
     summary: Keyboard focus traversal, programmatic focus and blur, focus clearing on unmount, and software keyboard dismissal.
@@ -283,6 +283,7 @@ domains:
       - ItemStartDrag
       - ItemCancelDrag
       - ItemIdleTime
+      - ItemWatchIdle
       - ItemHaptic
       - ItemHapticPattern
     targets:
@@ -307,8 +308,8 @@ domains:
         notes: Full mouse, touch, touchpad scroll, pinch, keymaps, global hotkeys, pointer lock/watch, cursor point, and idle time; haptics are absent on desktop hardware and degrade to no-ops.
       linux:
         status: partial
-        notes: Full GTK 4 mouse, touch, keymaps, and pointer lock; global pointer watch and cursor point are X11-only (Wayland protocols forbid global pointer snooping), idle time depends on GNOME/KDE/XScreenSaver, and haptics are absent.
-        fallback: Env.CanWatchPointer, Env.CanReadIdleTime, and Env.CanLockPointer accurately reflect session capabilities; unsupported requests answer cleanly without blocking.
+        notes: Full GTK 4 mouse, touch, keymaps, and pointer lock; global pointer watch and cursor point are X11-only (Wayland protocols forbid global pointer snooping), idle time depends on GNOME/KDE/XScreenSaver (other Wayland compositors may only say when the user goes idle and returns), and haptics are absent.
+        fallback: Env.CanWatchPointer, Env.CanReadIdleTime, Env.CanWatchIdle, and Env.CanLockPointer accurately reflect session capabilities; unsupported requests answer cleanly without blocking.
       web:
         status: partial
         notes: Full DOM pointer/touch/wheel/keyboard events, Pointer Lock API, and basic vibration where browsers allow it; global desktop hotkeys, cross-app cursor point, global pointer watch, and OS idle time are unavailable in browser sandboxes.
@@ -579,7 +580,7 @@ domains:
       watchos:
         status: unsupported
         notes: watchOS SwiftUI host renders via Core Graphics and exposes no Metal swapchain or shader view.
-        fallback: Env.SupportsGPU is false; KindShader and KindGPU items are ignored cleanly or report GPU unavailable without crashing.
+        fallback: Env.SupportsGPU is false; ItemShader reports CodeUnavailable wrapping errors.ErrUnsupported, while shader transition/input and KindGPU items are clean no-ops.
       android:
         status: supported
         notes: OpenGL ES 3.x (GLSL) powers KindShader and KindGPU (with compute/storage gated by device GLES version).
@@ -641,7 +642,7 @@ domains:
       watchos:
         status: partial
         notes: Supports speech synthesis (AVSpeechSynthesizer, Env.CanSpeak); video views, audio playback engine, PiP, Now Playing, and speech recognition are unavailable.
-        fallback: Env.CanPlayAudio, Env.CanRecognizeSpeech, and Env.CanShowNowPlaying are false; unsupported media items report errors or act as safe no-ops.
+        fallback: Env.CanPlayAudio, Env.CanRecognizeSpeech, and Env.CanShowNowPlaying are false; KindVideo reports *core.MediaError (MediaErrorNoPlayer) wrapping errors.ErrUnsupported, and StartSpeech ends with SpeechUnavailable wrapping errors.ErrUnsupported.
       android:
         status: supported
         notes: Android VideoNode, MediaSession Now Playing, audio playback, speech recognition, and TextToSpeech; Picture in Picture and separate video audio tracks remain partial (tracked in GitHub issues).
@@ -714,7 +715,7 @@ domains:
         notes: Full NSPasteboard (text, images, items, files), NSOpenPanel/NSSavePanel with preflight and security-scoped bookmarks, Quick Look, screen color sampler, Reveal/Trash, Recent files, and NSSharingService; no primary selection.
       ios:
         status: partial
-        notes: Supports UIPasteboard (text/images), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
+        notes: Supports UIPasteboard (text/images), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, files dragged out to other apps, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
         fallback: Desktop-only file/clipboard items are gated by Env flags or return explicit unsupported answers without hanging.
       tvos:
         status: unsupported
@@ -723,21 +724,21 @@ domains:
       watchos:
         status: unsupported
         notes: watchOS provides no system clipboard, file/photo pickers, camera, code scanner, or share sheet.
-        fallback: Env capability flags stay false; file/clipboard requests complete cleanly with unavailable errors.
+        fallback: Env capability flags stay false; file, picker, share, camera, scanner, and error-returning clipboard requests report errors.ErrUnsupported (SetClipboard reports ClipboardFailed, and error-free reads/image picks answer empty).
       android:
         status: partial
-        notes: Supports text/image clipboard, SAF file/directory pickers and persisted grants, save preflight, photo and video saving (including content:// SourceURI streaming), camera, code scan, files dropped from other apps (copied to the app's cache), and share intents; desktop Quick Look, Reveal/Trash, and screen color picker are absent.
+        notes: Supports text/image clipboard, SAF file/directory pickers and persisted grants, save preflight, photo and video saving (including content:// SourceURI streaming), camera, code scan, files dropped from other apps (copied to the app's cache) and dragged out to them, and share intents; desktop Quick Look, Reveal/Trash, and screen color picker are absent.
         fallback: Unsupported desktop file items are gated by Env or answer cleanly with unavailable errors.
       windows:
         status: supported
         notes: Full Win32 clipboard (text, images, items, files), file/folder/save dialogs, Reveal/Trash, Recent files, file drag-and-drop, and share UI; mobile camera/code-scan items are gated off, and there is no primary selection.
       linux:
         status: partial
-        notes: Full GTK/XDG Portal file/folder/save dialogs, text/image/file clipboard, primary selection text (GDK primary clipboard on X11 and Wayland, with `Env.PrimaryPaste` following GtkSettings `gtk-enable-primary-paste`), Reveal/Trash, and drag-and-drop; multi-representation clipboard snapshots, Quick Look, and mobile camera/scanner are absent (tracked in GitHub issues).
-        fallback: Env flags gate unsupported items (ClipboardItems, Camera, ScanCode, CanQuickLook) and requests answer cleanly without blocking.
+        notes: Full GTK/XDG Portal file/folder/save dialogs, text/image/item/file clipboard (including async GDK MIME snapshots, format queries, and change counts), primary selection text (GDK primary clipboard on X11 and Wayland, with `Env.PrimaryPaste` following GtkSettings `gtk-enable-primary-paste`), Reveal/Trash, and drag-and-drop; Quick Look and mobile camera/scanner depend on desktop capabilities.
+        fallback: Env flags gate unsupported items (Camera, ScanCode, CanQuickLook) and requests answer cleanly without blocking.
       web:
         status: partial
-        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers, downloads, Web Share, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
+        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers, downloads, Web Share, files dragged out of Chromium on Windows and macOS, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
         fallback: Browser-restricted operations answer deterministically with unsupported/cancelled results and Env flags reflect availability.
       tui:
         status: fallback
@@ -804,8 +805,8 @@ domains:
         notes: Full multi-window, panels, window/popup/tray menus, Jump List tasks and app shortcuts, notification-area tray icons, taskbar progress, the running app icon on every window, launch at login, and quit negotiation; Dock visibility is a macOS-only no-op and workspace assignment is unavailable on Windows.
       linux:
         status: partial
-        notes: Full GTK 4 multi-window, menus, StatusNotifier tray icons, LauncherEntry quicklists and app shortcuts, autostart launch at login, LauncherEntry task progress, and quit negotiation; the running app icon cannot change (Env.CanSetAppIcon is false), and Wayland disallows arbitrary window placement, stacking levels, workspaces, and capture exclusion.
-        fallback: Env.WindowCapabilities, Env.CanPlaceWindows, Env.CanSetWindowLevel, Env.CanSetWindowWorkspaces, and Env.CanExcludeFromCapture report exact X11/Wayland session support.
+        notes: Full GTK 4 multi-window, menus, StatusNotifier tray icons, LauncherEntry quicklists and app shortcuts, autostart launch at login, LauncherEntry task progress, runtime app icons (X11 _NET_WM_ICON and Wayland xdg-toplevel-icon-v1 on GTK 4.20+), and quit negotiation; Wayland disallows arbitrary window placement, stacking levels, workspaces, capture exclusion, and runtime icons without xdg_toplevel_icon_manager_v1 or GTK 4.20+.
+        fallback: Env.WindowCapabilities, Env.CanPlaceWindows, Env.CanSetWindowLevel, Env.CanSetWindowWorkspaces, Env.CanExcludeFromCapture, and Env.CanSetAppIcon report exact X11/Wayland session support.
       web:
         status: partial
         notes: Supports fullscreen toggling via Fullscreen API (Env.CanFullScreen) and in-page popup menus; OS multi-window management, tray icons, Dock, launch at login, and process quit are unavailable in browsers.
@@ -854,6 +855,7 @@ domains:
       - ItemAuthSession
       - ItemSignInWithApple
       - ItemAppleCredentialState
+      - ItemSignInWithGoogle
       - ItemMiniProgramSignIn
       - ItemPurchase
       - ItemRequestReview
@@ -874,11 +876,11 @@ domains:
         fallback: Unsupported services return deterministic unavailable responses (NoNotification, NoBiometric, Env capability checks).
       watchos:
         status: partial
-        notes: Supports alerts, notifications (in bundle), ASWebAuthenticationSession sign-in, and basic permissions; biometrics, StoreKit, Sign in with Apple, LAN discovery, and package installation are unavailable.
+        notes: Supports alerts, notifications (in bundle), background time holds, ASWebAuthenticationSession sign-in, and basic permissions; biometrics, StoreKit, Sign in with Apple, LAN discovery, and package installation are unavailable.
         fallback: Unsupported services report unavailable deterministically through Env flags and standard fallback answers.
       android:
         status: partial
-        notes: Full alerts, URLs, runtime/overlay permissions, notifications/badges, biometrics, location/motion sensors, wake locks, disk space, NSD discovery, Custom Tabs auth, APK package install, Play Age Signals, and review prompts; StoreKit/Play Billing and Sign in with Apple are unavailable (tracked in GitHub issues).
+        notes: Full alerts, URLs, runtime/overlay permissions, notifications/badges, biometrics, location/motion sensors, wake locks, disk space, NSD discovery, Custom Tabs auth, Google ID sign-in via Credential Manager (embedded Gradle hosts), Play Billing (embedded Gradle hosts), APK package install, Play Age Signals, and review prompts; Sign in with Apple and standalone-APK Play SDKs are unavailable.
         fallback: Apple-only and unconfigured store services are gated by Env flags and report unavailable cleanly.
       windows:
         status: partial
@@ -936,7 +938,7 @@ domains:
         status: supported
       watchos:
         status: supported
-        notes: Releases SwiftUI nodes, Core Graphics bitmaps, and image caches on Delete and TrimMemory; directory grants and power holds are no-ops.
+        notes: Releases SwiftUI nodes, Core Graphics bitmaps, image caches, and background time holds on Delete, TrimMemory, and ReleaseBackgroundTime; directory grants and keep-awake holds are no-ops.
       android:
         status: supported
         notes: Releases Android Views, image/offscreen caches, wake locks, and SAF grants on Delete/release items.
@@ -1495,7 +1497,7 @@ symbols:
       ios: unsupported
       tvos: unsupported
       android: unsupported
-      linux: unsupported
+      linux: partial
       web: unsupported
       tui: unsupported
       harmonyos: unsupported
@@ -1510,7 +1512,7 @@ symbols:
       ios: unsupported
       tvos: unsupported
       android: unsupported
-      linux: unsupported
+      linux: partial
       web: unsupported
       tui: unsupported
       harmonyos: unsupported
@@ -2098,7 +2100,7 @@ symbols:
     targets:
       ios: unsupported
       android: unsupported
-      linux: unsupported
+      linux: supported
       web: unsupported
       tui: unsupported
       miniprogram: unsupported
@@ -2113,7 +2115,7 @@ symbols:
     targets:
       ios: unsupported
       android: unsupported
-      linux: unsupported
+      linux: supported
       web: unsupported
       tui: unsupported
       miniprogram: unsupported
@@ -2342,8 +2344,8 @@ symbols:
     symbol: WatchIdle
     kind: func
     domain: gestures_and_input
-    item: ItemIdleTime
-    guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    item: ItemWatchIdle
+    guards: [desktop.CanWatchIdle, Scope.CanWatchIdle, desktop.CanReadIdleTime, Scope.CanReadIdleTime]
     targets:
       ios: unsupported
       tvos: unsupported
@@ -2362,6 +2364,24 @@ symbols:
     domain: gestures_and_input
     item: ItemIdleTime
     guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchIdle
+    kind: method
+    domain: gestures_and_input
+    item: ItemWatchIdle
+    guards: [desktop.CanWatchIdle, Scope.CanWatchIdle]
     targets:
       ios: unsupported
       tvos: unsupported
@@ -2663,6 +2683,20 @@ symbols:
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+  - package: core
+    symbol: Text
+    member: WritingMode
+    kind: field
+    domain: text_and_ime
+    item: ItemText
+    targets:
+      tvos: supported
+      watchos: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+    notes: Vertical right-to-left typesetting (WritingModeVerticalRL) with upright CJK glyphs, vertical punctuation forms (vert), and rotated Latin runs on Apple (CoreText), Windows (DirectWrite), Linux (Pango), Android, and Web; unsupported targets render horizontally.
 
   # --- system_services ---
   - package: core
@@ -2673,14 +2707,14 @@ symbols:
     item: ItemAlert
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: supported
       linux: supported
       web: supported
-      tui: unsupported
-      miniprogram: unsupported
-      minigame: unsupported
+      tui: supported
+      miniprogram: partial
+      minigame: partial
       harmonyos: unsupported
   - package: base
     symbol: AlertDialog
@@ -2690,14 +2724,14 @@ symbols:
     item: ItemAlert
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: supported
       linux: supported
       web: supported
-      tui: unsupported
-      miniprogram: unsupported
-      minigame: unsupported
+      tui: supported
+      miniprogram: partial
+      minigame: partial
       harmonyos: unsupported
   - package: core
     symbol: Scope
@@ -2735,6 +2769,27 @@ symbols:
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SignInWithGoogle
+    kind: method
+    domain: system_services
+    item: ItemSignInWithGoogle
+    guards: [Env.CanSignInWithGoogle]
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: partial
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+    notes: Supported on Android embedded Gradle hosts supplying androidx.credentials + googleid (or NsgoGoogleSignInBridge); standalone APKs and other targets report Env.CanSignInWithGoogle false and answer core.GoogleSignInUnavailable.
   - package: core
     symbol: Scope
     member: SignInMiniProgram
@@ -3205,7 +3260,7 @@ symbols:
     item: ItemHoldBackgroundTime
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: unsupported
       linux: unsupported
@@ -3239,6 +3294,21 @@ symbols:
     item: ItemAuthSession
     targets:
       tvos: unsupported
+      watchos: supported
+      android: supported
+      windows: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: NativeRuntime
+    kind: func
+    domain: system_services
+    targets:
+      tvos: supported
       watchos: supported
       android: supported
       windows: supported

@@ -590,7 +590,7 @@ func (v *view) scrollEvent(kind driver.EventKind) {
 }
 
 func scrollView(self objc.ID) *view {
-	if v := views[self]; v != nil && v.sc != nil {
+	if v := views[self]; v != nil && v.native == self && v.sc != nil {
 		return v
 	}
 	return nil
@@ -715,6 +715,9 @@ func scrollDidZoom(self objc.ID, _ objc.SEL, _ objc.ID) {
 	if v.hasEdges() {
 		v.followEdges()
 	}
+	if sl := v.surface.selecting; sl != nil && !sl.model.IsEmpty() && objc.Send[bool](v.native, selIsDescendant, sl.area.native) {
+		sl.placeHandles()
+	}
 	v.surface.revisit()
 	v.scrollEvent(driver.EventScroll)
 }
@@ -793,7 +796,7 @@ func onInput(view, scroll objc.ID) bool {
 // looking no further than scroll unless it is 0.
 func handlesTouches(view, scroll objc.ID) bool {
 	for p := view; p != 0 && p != scroll; p = p.Send(selSuperview) {
-		if v := views[p]; v != nil && (v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress) ||
+		if v := views[p]; v != nil && v.native == p && (v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress) ||
 			v.events.Has(driver.EventPressDown) || v.events.Has(driver.EventPan) ||
 			v.viewProps().TouchResponder) {
 			return true

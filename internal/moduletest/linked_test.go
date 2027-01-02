@@ -41,9 +41,10 @@ var unlinked = map[string][]string{
 		// Device attestation and its server-side App Attest verifier link only when imported.
 		"github.com/nsgo-dev/nsgo/attest", "github.com/nsgo-dev/nsgo/attest/appattest",
 	},
-	// The page decodes and encodes images with the browser's codecs, and links its 2D canvas player only when an app draws a canvas or icon. Web and mini-program builds also keep YAML, regexp, SVG/XML, updates/ed25519, mime and x/text unlinked when unused.
+	// The page decodes and encodes images with the browser's codecs, an animated cursor's frames included, and links its 2D canvas player only when an app draws a canvas or icon. Web and mini-program builds also keep YAML, regexp, SVG/XML, updates/ed25519, mime and x/text unlinked when unused.
 	"js": {
 		"image/png", "image/jpeg", "image/gif", "golang.org/x/image/webp", "golang.org/x/image/draw",
+		"compress/lzw", "golang.org/x/image/vp8", "golang.org/x/image/vp8l",
 		"github.com/nsgo-dev/nsgo/internal/platform/canvas2d",
 		"github.com/nsgo-dev/nsgo/internal/shaderir/glsl",
 		"go.yaml.in/yaml/v3", "regexp", "crypto/ed25519",
@@ -133,7 +134,7 @@ var serviceSymbols = map[string][]string{
 		"github.com/nsgo-dev/nsgo/core.gateScopes",
 		// A tray icon's clicks, menus and panels, which NewTray sets.
 		"github.com/nsgo-dev/nsgo/core.(*Tray).clicked",
-		// The decoders of core.DecodeImageFrames.
+		// The decoders of core.DecodeImageFrames and of animated cursors.
 		"github.com/nsgo-dev/nsgo/internal/imageframes.Parse",
 		"github.com/nsgo-dev/nsgo/internal/imageframes.gifPicture",
 	},
@@ -510,7 +511,7 @@ func TestAutomationAppLinks(t *testing.T) {
 	}
 }
 
-// TestServiceAppLinks checks that each backend links a service's handling when an app calls it, and not otherwise: an app showing one text links none, and, built as nsgo build builds an app of the none channel (nsgo_noupdates), nothing that restarts it.
+// TestServiceAppLinks checks that each backend links a service's handling when an app calls it, and not otherwise: an app showing one text, built as nsgo build builds it without custom cursors (nsgo_nocustomcursor), links none, and, as an app of the none channel (nsgo_noupdates), nothing that restarts it or shows an update.
 func TestServiceAppLinks(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("needs the go command")
@@ -525,9 +526,11 @@ func TestServiceAppLinks(t *testing.T) {
 					t.Errorf("an app calling the services does not link %s", sym)
 				}
 			}
-			minTags := ""
-			if len(restartSymbols[target[0]]) > 0 {
-				minTags = "nsgo_noupdates"
+			// Core finds a cursor in a style, which no call shows the linker.
+			minTags := "nsgo_nocustomcursor"
+			// The update window draws images too, the app's icon (updater's iconImage).
+			if len(restartSymbols[target[0]]) > 0 || target[0] == "windows" {
+				minTags += ",nsgo_noupdates"
 			}
 			_, syms = linkedPackagesAndSymbolsOf(t, moduleRoot+"/testdata/minimal", target[0], target[1], minTags)
 			for _, sym := range append(want, restartSymbols[target[0]]...) {

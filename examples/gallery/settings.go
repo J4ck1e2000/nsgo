@@ -15,6 +15,8 @@ import (
 // settingsKey opens the settings.
 const settingsKey = "mod+,"
 
+const privacyURL = sourceURL + "/blob/main/examples/gallery/PRIVACY.md"
+
 // settingsButton opens the gallery's settings, at the start of the
 // sidebar's footer.
 func (g *gallery) settingsButton(cx *core.Scope) core.Node {
@@ -52,7 +54,12 @@ func (g *gallery) settingsCategories(cx *core.Scope) []ui.SettingsCategory {
 			Keywords: []string{"color", "palette", locales.ColorThemeDefault(cx), locales.ColorThemeWarmDusk(cx)},
 			Control:  g.colorThemeSelect(cx),
 		}}}}}}
-	if runtime.GOOS == "ios" {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		general := &categories[0].Groups[0]
+		general.Items = append(general.Items, ui.SettingsItem{
+			ID: "privacy", Title: locales.TextPrivacyPolicy(cx),
+			Control: ui.IconButton{Icon: lucide.ExternalLink, Label: locales.TextPrivacyPolicy(cx), TestID: "settings-privacy", OnPress: func() { cx.OpenURL(privacyURL, nil) }},
+		})
 		return categories
 	}
 	return append(categories, ui.SettingsCategory{ID: "help", Title: locales.SettingsHelp(cx), Icon: lucide.CircleQuestionMark,
@@ -91,18 +98,18 @@ func (g *gallery) settingsDialog(cx *core.Scope) core.Node {
 
 // settingsPage keeps each phone preference and its current value in one touch target. The desktop dialog keeps its searchable descriptions.
 func (g *gallery) settingsPage(cx *core.Scope) core.Node {
-	language := g.languageSelect(cx)
-	language.Face = preferenceRow(language.Label, lucide.Languages, core.RGB(0x1478dc), preferenceValue(func() string {
-		return languageName(cx, g.language.Get())
-	}))
-	language.LabelFunc = func() string { return locales.Language(cx) + ", " + languageName(cx, g.language.Get()) }
+	language := ui.Select[string]{TestID: "language", Label: locales.Language(cx), Value: g.language.Get,
+		OnChange: func(lang string) { g.setLanguage(cx, lang) }}
+	for _, lang := range append([]string{""}, locales.Catalog.Languages()...) {
+		language.Options = append(language.Options, ui.Option[string]{Value: lang, Label: languageName(cx, lang)})
+	}
 	divider := func() core.Node {
 		return core.View{Style: core.Style{Height: core.Pt(1), Margin: core.Edges{Left: 58}, Background: ui.ColorLine}}
 	}
 	group := core.Style{CornerRadius: 18, BorderCurve: core.BorderCurveContinuous, Overflow: core.Hidden, Background: core.ColorSurface, BorderWidth: 1, BorderColor: ui.ColorLine}
 	general := core.VStack(group,
-		core.View{TestID: "settings-general-language", Children: []core.Node{language}},
-		divider(), preferenceMenu(g.colorThemeSelect(cx), lucide.Palette, core.RGB(0x008678)))
+		core.View{TestID: "settings-general-language", Children: []core.Node{preferenceMenu(cx, language, lucide.Languages, core.RGB(0x1478dc))}},
+		divider(), preferenceMenu(cx, g.colorThemeSelect(cx), lucide.Palette, core.RGB(0x008678)))
 	tr := locales.For(cx)
 	recent := core.View{TestID: "settings-recent", Role: core.RoleButton, Label: tr.ListsRecent(), OnPress: func(core.PressEvent) { g.tab.Set(recentTab()) },
 		Children: []core.Node{preferenceRow(tr.ListsRecent(), lucide.Clock3, core.RGB(0xbf6309), core.HStack(core.Style{Gap: 7, AlignItems: core.AlignCenter},
@@ -114,7 +121,7 @@ func (g *gallery) settingsPage(cx *core.Scope) core.Node {
 			}, Style: core.Style{FontSize: 15, Color: catalogSecondary}},
 			core.Icon{SVGFunc: lucide.ChevronRight, Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: catalogSecondary}}))}}
 	var activity core.Node
-	if runtime.GOOS == "ios" {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		clear := core.Dynamic(func(*core.Scope) core.Node {
 			if g.recent.Get() == "" {
 				return core.Group{}
@@ -133,6 +140,7 @@ func (g *gallery) settingsPage(cx *core.Scope) core.Node {
 	}
 	links := core.VStack(group,
 		link("settings-docs", tr.LibReadDocs(), docsHome(cx), lucide.BookOpen, core.RGB(0x008678)),
+		divider(), link("settings-privacy", tr.TextPrivacyPolicy(), privacyURL, lucide.ShieldCheck, core.RGB(0x2867b0)),
 		divider(), link("settings-source", "GitHub", sourceURL, lucide.CodeXml, core.RGB(0x414b58)))
 	info := core.App()
 	version := info.Version
@@ -219,7 +227,7 @@ func preferenceValue(current func() string) core.Node {
 }
 
 // The phone and desktop share the choices, persistence and option identifiers.
-func preferenceMenu(field ui.Select[string], icon func() *core.SVG, tint core.Color) core.Node {
+func preferenceMenu(cx *core.Scope, field ui.Select[string], icon func() *core.SVG, tint core.Color) core.Node {
 	current := func() string {
 		value := field.Value()
 		for _, option := range field.Options {
@@ -229,8 +237,20 @@ func preferenceMenu(field ui.Select[string], icon func() *core.SVG, tint core.Co
 		}
 		return ""
 	}
-	menu := ui.Menu{TestID: field.TestID, Align: core.AlignEnd, LabelFunc: func() string { return field.Label + ", " + current() },
-		Face: preferenceRow(field.Label, icon, tint, preferenceValue(current))}
+	label := func() string { return field.Label + ", " + current() }
+	face := preferenceRow(field.Label, icon, tint, preferenceValue(current))
+	if core.SystemButtonAvailable(cx) || cx.Env().OS() == core.OSAndroid && !cx.Env().Simulated() {
+		return base.MenuButton{TestID: field.TestID, LabelFunc: label, Children: []core.Node{face}, Items: func() []core.MenuItem {
+			value := field.Value()
+			items := make([]core.MenuItem, 0, len(field.Options))
+			for _, option := range field.Options {
+				items = append(items, core.MenuItem{Label: option.Label, Checkable: true, Radio: true, Checked: value == option.Value,
+					OnSelect: func() { field.OnChange(option.Value) }})
+			}
+			return items
+		}}
+	}
+	menu := ui.Menu{TestID: field.TestID, Align: core.AlignEnd, LabelFunc: label, Face: face}
 	for i, option := range field.Options {
 		menu.Children = append(menu.Children, ui.MenuItem{TestID: field.TestID + "-" + strconv.Itoa(i), Text: option.Label,
 			Checked: func() bool { return field.Value() == option.Value }, OnSelect: func() { field.OnChange(option.Value) }})

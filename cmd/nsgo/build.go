@@ -233,21 +233,23 @@ func buildPackages(ctx context.Context, p *project, targets []string, jobs int) 
 // buildJobs is how many targets nsgo build builds at once: build.jobs, or
 // half the CPUs by default, and no more than there are targets. Each target's
 // Go compile workers are reduced to keep the total near the CPU count.
+// The CPUs are those the caller leaves to the tool: GOMAXPROCS, which is every
+// CPU unless the variable or a container's quota says less.
 func (p *project) buildJobs(targets int) (int, error) {
 	jobs := p.Build.Jobs
 	switch {
 	case jobs < 0:
 		return 0, fmt.Errorf("build.jobs is %d; use 1 or more, or 0 for half the CPUs", jobs)
 	case jobs == 0:
-		jobs = max(1, runtime.NumCPU()/2)
+		jobs = max(1, runtime.GOMAXPROCS(0)/2)
 	}
-	jobs = min(jobs, max(1, runtime.NumCPU()))
+	jobs = min(jobs, max(1, runtime.GOMAXPROCS(0)))
 	return max(1, min(jobs, targets)), nil
 }
 
 // compileWorkers is the -p of each go build while jobs targets build at once, so that their compilers together stay within the CPU count; a lone target keeps every CPU.
 func compileWorkers(jobs int) int {
-	return max(1, runtime.NumCPU()/max(1, jobs))
+	return max(1, runtime.GOMAXPROCS(0)/max(1, jobs))
 }
 
 // buildSummary closes a build of several targets with their number, time
@@ -904,10 +906,12 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 	// Only a release links the smaller encoding/json: other builds, nsgo run's, nsgo dev's and target tests', keep Go's default and share the build cache of the go command and nsgo test.
 	needsSmallJSON := p.Release && !strings.Contains(curExp, "jsonv2")
 	needsLicenses := p.packageLicenses && !p.testBinary
-	needsNatives := nativeTarget(extra.target) != ""
+	needsNatives := len(nativeTargets(extra.target)) > 0 || isExcludedNativeTarget(extra.target)
+	// The builds that may embed libghostty-vt beside the desktop targets': the browser's and the host of nsgo dev -android-host.
+	embedsGhostty := slices.Contains(env, "GOOS=js") && !slices.Contains(tags, "nsgominiprogram") && !slices.Contains(tags, "nsgoharmony") || slices.Contains(tags, "nsgoandroidhost")
 
 	var listed []licensePackage
-	if needsAndroidDNS || needsSmallJSON || needsLicenses || needsNatives {
+	if needsAndroidDNS || needsSmallJSON || needsLicenses || needsNatives || embedsGhostty {
 		listKey := buildListKey(p.Dir, env, tags, extra.flags, baseOverlay, p.testBinary)
 		if p.devListedPackages != nil && p.devListedKey == listKey {
 			listed = p.devListedPackages
@@ -979,7 +983,7 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 		if !feats.imageDecode {
 			tags = append(tags, "nsgo_noimagedecode")
 		}
-		if !feats.imageFrames {
+		if !feats.linksImageFrames(env) {
 			tags = append(tags, "nsgo_noimageframes")
 		}
 		if !feats.downloads {
@@ -990,6 +994,19 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 		// The tool stages libghostty-vt beside the executable, which the
 		// terminal finds first; embedding it too would carry it twice.
 		tags = append(tags, ghosttyFileTag)
+	} else if i := slices.IndexFunc(listed, func(pkg licensePackage) bool { return pkg.ImportPath == ghosttyPackage }); i >= 0 {
+		library, err := ghosttyOverlay(ctx, listed[i].Dir, listed[i].EmbedFiles)
+		if err != nil {
+			done()
+			return nil, nil, err
+		}
+		if len(library) > 0 {
+			maps.Copy(files, library)
+			if baseOverlay, err = p.overlay(files); err != nil {
+				done()
+				return nil, nil, err
+			}
+		}
 	}
 	tags = uniqueTags(tags)
 	args = append(args, tagsArgs(tags)...)
@@ -1094,7 +1111,7 @@ func (p *project) buildOverlayWith(ctx context.Context, target string, env, tags
 	if !p.packageLicenses || p.testBinary {
 		p.nativeLibraries = map[string][]nativeLibrary{}
 		p.nativeLinuxDeps = map[string][]nativeLinuxDeps{}
-		if nativeTarget(target) != "" {
+		if len(nativeTargets(target)) > 0 || isExcludedNativeTarget(target) {
 			if prelisted != nil {
 				_, err := p.applyLicensePackages(target, prelisted, map[string]*licenseSource{})
 				return overlay, nil, err
@@ -1180,6 +1197,11 @@ type coreFeatureUsage struct {
 	downloads       bool
 	// userAuth is no build tag: the Linux packages of an app that uses it install its polkit policy.
 	userAuth bool
+}
+
+// linksImageFrames reports whether a build with env decodes animations in Go: for core.DecodeImageFrames and, except on the web, where the browser does, for animated cursors.
+func (u coreFeatureUsage) linksImageFrames(env []string) bool {
+	return u.imageFrames || u.customCursor && !slices.Contains(env, "GOOS=js")
 }
 
 // listedPackagesCoreFeatures scans non-standard NSGo-importing packages in pkgs
@@ -1911,7 +1933,7 @@ func buildHarmony(ctx context.Context, p *project, dir string) error {
 		return err
 	}
 	if err := goBuildWith(ctx, p, filepath.Join(dir, "app.wasm"),
-		[]string{"GOOS=js", "GOARCH=wasm"}, buildExtra{tags: []string{"nsgoharmony"}}); err != nil {
+		[]string{"GOOS=js", "GOARCH=wasm"}, buildExtra{tags: []string{"nsgoharmony"}, target: "harmonyos"}); err != nil {
 		return err
 	}
 	goroot, err := output(ctx, "go", "env", "GOROOT")
@@ -1975,10 +1997,21 @@ func buildHarmonyHAP(ctx context.Context, p *project, dir, site string, code int
 	if mode == "" {
 		mode = "auto"
 	}
+	launch, err := p.harmonyLaunchScreen()
+	if err != nil {
+		return "", err
+	}
+	nativeFiles, err := p.harmonyNativeLibraries(ctx)
+	if err != nil {
+		return "", err
+	}
 	opts := harmony.Options{
-		Permissions: p.Harmonyos.Permissions,
-		MinSDK:      p.Harmonyos.MinSDK,
-		Orientation: p.Harmonyos.Orientation,
+		Permissions:     p.Harmonyos.Permissions,
+		MinSDK:          p.Harmonyos.MinSDK,
+		Orientation:     p.Harmonyos.Orientation,
+		FileTypes:       p.harmonyFileTypes(),
+		LaunchScreen:    launch,
+		NativeLibraries: nativeFiles,
 	}
 	exact := func(output string) (string, error) {
 		hostDir, err := harmony.CompileHost(ctx, p.ID, opts)
@@ -2128,7 +2161,7 @@ func buildWeb(ctx context.Context, p *project, dir string, dev bool) error {
 		lazySpecs = append(lazySpecs, woffLazyChunkSpec())
 	}
 	wantSplit := shouldSplitWeb(p, lazySpecs)
-	var extra buildExtra
+	extra := buildExtra{target: "web"}
 	if noWOFF {
 		extra.tags = []string{"nsgo_nowoff"}
 	} else if lazyWOFF {

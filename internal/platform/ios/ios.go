@@ -246,7 +246,10 @@ type surface struct {
 
 	batch          uint64 // batches applied
 	inBatch        bool
+	applying       bool
+	reapply        bool
 	batchAnnounced map[string]bool
+	batchFocused   map[driver.NodeID]bool
 	devGeometry    driver.GeometryObserver
 	// hinge is the latest a UIHingeInteraction reported (watchHinge).
 	hinge hingeReading
@@ -636,14 +639,13 @@ func loadUIKit() {
 		append(append(scrollMethods(), behaviorMethods()...), objc.MethodDef{Cmd: sel("scrollViewDidScroll:"), Fn: scrolled}))
 	register("NsgoAppDelegate", apple.Class("UIResponder"),
 		[]*objc.Protocol{objc.GetProtocol("UIApplicationDelegate")},
-		[]objc.MethodDef{{Cmd: sel("application:didFinishLaunchingWithOptions:"),
+		append(pushMethods(), []objc.MethodDef{{Cmd: sel("application:didFinishLaunchingWithOptions:"),
 			Fn: func(self objc.ID, _ objc.SEL, application, options objc.ID) bool {
 				// Before it returns, so a press that launched the app is
 				// heard.
 				apple.WatchNotifications()
 				configureDownloads()
-				// BGTaskScheduler registers tasks only until launching ends.
-				apple.StartBackgroundRefresh(apple.BackgroundRefreshStorage{
+				storage := apple.BackgroundRefreshStorage{
 					DataDir: func() string {
 						var id, hostData string
 						if runner != nil {
@@ -666,7 +668,13 @@ func loadUIKit() {
 						}
 						return engine.OpenFileStorage(data)
 					},
-				})
+				}
+				// BGTaskScheduler registers tasks only until launching ends.
+				apple.StartBackgroundRefresh(storage)
+				// tvOS shows no notifications.
+				if declaresPush() && !onTV() {
+					connectPush(storage)
+				}
 				if !onTV() {
 					apple.StartSearchIndex()
 					startAppShortcuts()
@@ -702,7 +710,7 @@ func loadUIKit() {
 				}
 			}},
 			{Cmd: sel("buildMenuWithBuilder:"), Fn: buildKeyMenus},
-		})
+		}...))
 	// The SDK requires the scene life cycle; Info.plist names this class.
 	register("NsgoSceneDelegate", apple.Class("UIResponder"),
 		[]*objc.Protocol{objc.GetProtocol("UIWindowSceneDelegate")},
@@ -1354,7 +1362,7 @@ func (s *surface) buildEnvironment(lazy bool) driver.Environment {
 	if scale <= 0 {
 		scale = objc.Send[float64](objc.ID(apple.Class("UIScreen")).Send(sel("mainScreen")), sel("scale"))
 	}
-	// The body text style is 17 points at the default text size.
+	// The body text style is 17 points on iOS/iPadOS and 29 points on tvOS at the default text size.
 	body := objc.ID(apple.Class("UIFont")).Send(sel("preferredFontForTextStyle:"),
 		apple.Global(uikitPath, "UIFontTextStyleBody"))
 	idiom := driver.IdiomPhone
@@ -1454,7 +1462,7 @@ func (s *surface) buildEnvironment(lazy bool) driver.Environment {
 		KeyboardScrollRoom:        !isTV,
 		Dark:                      objc.Send[int](traits, sel("userInterfaceStyle")) == dark,
 		AccentColor:               tintAccent(s.native, traits),
-		FontScale:                 float32(objc.Send[float64](body, sel("pointSize")) / 17),
+		FontScale:                 iosFontScale(objc.Send[float64](body, sel("pointSize")), isTV),
 		ReduceMotion:              uiReduceMotion(),
 		IncreaseContrast:          uiDarkerColors(),
 		ScreenReader:              uiVoiceOver(),
@@ -1624,8 +1632,9 @@ func (s *surface) observe() {
 				s.endLoupe(nil)
 				s.stopHapticPattern()
 			}
-			// Players pause as the app leaves the foreground, as NSH's do.
-			if state == driver.LifecycleBackground && s.audio != nil {
+			// Players pause as the app leaves the foreground, as NSH's do,
+			// unless an embedded host opted in to background audio playback.
+			if state == driver.LifecycleBackground && s.audio != nil && s.shouldPauseAudioOnBackground() {
 				s.audio.PausePlayers()
 			}
 			if state == driver.LifecycleBackground {
@@ -2034,9 +2043,11 @@ func (s *surface) apply(b *driver.MountBatch) {
 	defer func() { s.devGeometry.End(); s.reportGeometry() }()
 	s.inBatch = true
 	clear(s.batchAnnounced)
+	clear(s.batchFocused)
 	defer func() {
 		s.inBatch = false
 		clear(s.batchAnnounced)
+		clear(s.batchFocused)
 	}()
 	defer func() {
 		// The splits this batch makes too.
@@ -2777,6 +2788,12 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemAccessibilityLabel:
 			v.setLabel(it.Value)
 		case driver.ItemAccessibilityFocus:
+			if it.Value == "" {
+				if s.batchFocused == nil {
+					s.batchFocused = make(map[driver.NodeID]bool)
+				}
+				s.batchFocused[it.ID] = true
+			}
 			v.focusAccessibilityNode(it.Value)
 		case driver.ItemText:
 			v.layout.Release()
@@ -2800,8 +2817,8 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemInputValue:
 			v.input.value(it.Value, it.Count)
 		case driver.ItemSelection:
-			if v.input != nil && v.input.fs.Select(it.Selection, it.Count) {
-				v.input.setSelection(it.Selection)
+			if v.input != nil {
+				v.input.selectItem(it.Selection, it.Count)
 			}
 		case driver.ItemInsertText:
 			if v.input != nil {
@@ -3163,6 +3180,7 @@ func (s *surface) delete(v *view, kept bool) {
 	delete(views, v.native)
 	if v.input != nil {
 		delete(views, v.input.field)
+		v.input.dropUndo()
 		// The ups of the keys held in a removed editor may never reach the surface.
 		clear(s.modHeld)
 	}
@@ -3347,6 +3365,10 @@ func ignoreHandledTaps(event objc.ID) {
 // ancestor.
 func touchesBegan(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3397,7 +3419,7 @@ const longPressSlop = 10
 // drag is no long press of the view under where it began.
 func touchesMoved(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
-	if v == nil || !v.pressable() {
+	if v == nil || v.container == self || !v.pressable() {
 		apple.Super(self, cmd, touches, event)
 		return
 	}
@@ -3412,6 +3434,10 @@ func touchesMoved(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 
 func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3426,6 +3452,10 @@ func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 
 func touchesEnded(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3921,32 +3951,50 @@ func surfaceApply(self objc.ID, _ objc.SEL, _ objc.ID) {
 }
 
 func (s *surface) applyQueued() {
+	if s.applying {
+		// A batch spun a nested run loop (for example UIKit's keyboard draining
+		// queued tasks inside textWillChange:/textDidChange:). Mount wakes
+		// once per drain, so the outer call drains what arrived.
+		s.reapply = true
+		return
+	}
+	s.applying = true
+	defer func() { s.applying = false }()
 	done := s.measuring(true)
 	eng := s.surfaceEngine()
 	var maxApplied uint64
-	commits := s.batches.DrainCommits()
-	for i, c := range commits {
-		b := c.Batch
-		if s.tree != 0 && !s.closed && !s.ending && s.native == 0 && !isWindowDestroyBatch(b) {
-			s.surfaceLost.Store(true)
-			for ; i < len(commits); i++ {
-				driver.ReleaseBatchDrawings(commits[i].Batch)
-			}
-			done()
-			if eng != nil {
-				eng.ReportSurfaceError(&engine.SurfaceFault{Surface: s.tree, Op: "mount", Err: errNativeSurfaceLost})
-			}
-			return
+	for {
+		commits := s.batches.DrainCommits()
+		if len(commits) == 0 {
+			break
 		}
-		if s.perf != nil && !b.Sent.IsZero() {
-			s.perf.RecordLatency(time.Since(b.Sent))
-		}
-		driver.Apply(b, s.apply)
-		if c.Seq > 0 {
-			maxApplied = max(maxApplied, c.Seq)
-			if eng != nil {
-				eng.MarkApplied(eng.SurfaceID(), c.Seq)
+		s.reapply = false
+		for i, c := range commits {
+			b := c.Batch
+			if s.tree != 0 && !s.closed && !s.ending && s.native == 0 && !isWindowDestroyBatch(b) {
+				s.surfaceLost.Store(true)
+				for ; i < len(commits); i++ {
+					driver.ReleaseBatchDrawings(commits[i].Batch)
+				}
+				done()
+				if eng != nil {
+					eng.ReportSurfaceError(&engine.SurfaceFault{Surface: s.tree, Op: "mount", Err: errNativeSurfaceLost})
+				}
+				return
 			}
+			if s.perf != nil && !b.Sent.IsZero() {
+				s.perf.RecordLatency(time.Since(b.Sent))
+			}
+			driver.Apply(b, s.apply)
+			if c.Seq > 0 {
+				maxApplied = max(maxApplied, c.Seq)
+				if eng != nil {
+					eng.MarkApplied(eng.SurfaceID(), c.Seq)
+				}
+			}
+		}
+		if s.ending || !s.reapply {
+			break
 		}
 	}
 	done()
@@ -4026,6 +4074,9 @@ func scrolled(self objc.ID, _ objc.SEL, _ objc.ID) {
 	}
 	if scrolled {
 		apple.WithoutAnimation(v.surface.applyAnimated)
+	}
+	if sl := v.surface.selecting; sl != nil && !sl.model.IsEmpty() && objc.Send[bool](v.native, selIsDescendant, sl.area.native) {
+		sl.placeHandles()
 	}
 	if v.sc != nil && len(v.sc.sticky) > 0 {
 		v.pinSticky()

@@ -338,7 +338,7 @@ func navMethods() []objc.MethodDef {
 		{Cmd: selHeaderItem, Fn: headerItemPressed},
 		{Cmd: sel("safeAreaInsetsDidChange"), Fn: func(self objc.ID, cmd objc.SEL) {
 			apple.Super(self, cmd)
-			if v := views[self]; v != nil {
+			if v := views[self]; v != nil && v.container != self {
 				if v.bar != nil {
 					v.surface.reportScreenInsets(v)
 				}
@@ -1424,7 +1424,7 @@ func (s *surface) setRunItems(v *view, animated bool) {
 			continue
 		}
 		s.headerMoved(h)
-		fill := it.Fill && !classicTabBar()
+		fill := it.Fill && !onTV() && !classicTabBar()
 		if n := len(want); n > 0 && !fill && !want[n-1].fill {
 			want[n-1].views = append(want[n-1].views, it.View)
 			continue

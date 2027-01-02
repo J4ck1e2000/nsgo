@@ -253,7 +253,7 @@ func (s *surface) SubmitGPU(frame driver.GPUFrame) {
 func (s *surface) frame(at time.Time) {
 	s.clock.BeginFrame(time.Now())
 	s.clock.Step(s.clock.Elapsed())
-	if s.m.applyAnimated() {
+	if s.m.applyAnimatedFrame() {
 		// A frame the animation moved shows, even when the engine
 		// committed nothing: the monitor counts frames that changed.
 		s.dirty = true
@@ -435,6 +435,16 @@ func (s *surface) pickedFiles(count uint32, data string) {
 	s.dispatch(driver.Event{Kind: driver.EventFiles, Count: count, Data: files})
 }
 
+// openedFiles reports the host's copies of documents another app opened, a
+// JSON list of their paths.
+func (s *surface) openedFiles(data string) {
+	var paths []string
+	if err := json.Unmarshal([]byte(data), &paths); err != nil || len(paths) == 0 {
+		return
+	}
+	s.dispatch(driver.Event{Kind: driver.EventOpenFiles, Data: paths})
+}
+
 // event handles what the host reports: its name, the view's ID, and what it
 // carries — a point, or the text a field or a scroll holds.
 func (s *surface) event(args []js.Value) {
@@ -482,8 +492,7 @@ func (s *surface) event(args []js.Value) {
 		s.dirty = true
 		s.m.zoomed(id, float32(num(2)), driver.Point{X: driver.Points(num(3)), Y: driver.Points(num(4))})
 	case "dragstart":
-		s.m.presses.dragged(id)
-		s.m.scrollPhase(id, driver.EventScrollDragStart)
+		s.m.dragStarted(id)
 	case "dragend":
 		s.m.scrollPhase(id, driver.EventScrollDragEnd)
 	case "momentumstart":
@@ -627,6 +636,8 @@ func (s *surface) event(args []js.Value) {
 		s.picked(uint32(id), str(4))
 	case "pickedfiles":
 		s.pickedFiles(uint32(id), str(4))
+	case "openedfiles":
+		s.openedFiles(str(4))
 	case "pickeddirectories":
 		s.pickedFolders(uint32(id), str(4))
 	case "saved":

@@ -283,7 +283,11 @@ func TestColorThemeChosen(t *testing.T) {
 		t.Fatalf("page = %x, want the default background", got)
 	}
 	app.Press("id:color-theme")
-	app.Press("id:color-theme-1")
+	if len(app.PopupMenu) != 0 {
+		app.ChoosePopup("Warm Dusk")
+	} else {
+		app.Press("id:color-theme-1")
+	}
 	if got, _ := app.Storage().GetItem(colorThemeKey); got != warmDusk {
 		t.Fatalf("kept %q, want %q", got, warmDusk)
 	}
@@ -1204,7 +1208,7 @@ func TestSystem(t *testing.T) {
 	os.WriteFile(report, []byte("%PDF-1.7 report"), 0o644)
 	app.PickFiles = func(r nsgotest.FilePick) []core.File { return []core.File{{Path: report}} }
 	app.Press("role:button PDFs and images")
-	if r := app.FilePicks[0]; r.Limit != core.MaxPicked || !slices.Equal(r.Types, []string{"application/pdf", "image/*"}) {
+	if r := app.FilePicks[0]; r.Limit != 0 || !slices.Equal(r.Types, []string{"application/pdf", "image/*"}) {
 		t.Fatalf("pick = %+v", r)
 	}
 	if got := app.Find("id:picked-file-0").Text; got != "report.pdf · application/pdf · 0 KB" {
@@ -2455,13 +2459,14 @@ func TestAppleGalleryPermissions(t *testing.T) {
 		app = startDesktop(t)
 		open(app, "System")
 	}
-	app.ScrollIntoView("id:permission-location")
+	// Every Apple device has contacts, while location is missing where its services are off, as on CI's Macs.
+	app.ScrollIntoView("id:permission-contacts")
 	app.Settle()
 	app.Screenshot("GalleryPermissions")
 	if app.Exists("id:request-tracking") || app.Exists("id:permission-tracking") {
 		t.Error("Gallery must not offer tracking authorization")
 	}
-	app.Find("id:request-location")
+	app.Find("id:request-contacts")
 }
 
 func TestSystemPermissions(t *testing.T) {
@@ -2572,10 +2577,16 @@ func TestPhoneSettingsLanguage(t *testing.T) {
 	openTab(app, settingsTab())
 	app.Find("id:settings-general-language >> text:跟随系统")
 	app.Press("id:language")
-	app.Press("text:English")
+	if len(app.PopupMenu) == 0 || !app.PopupMenu[0].Checked {
+		t.Fatal("expected a system language menu with Follow system checked")
+	}
+	app.ChoosePopup("English")
 	app.Find("id:settings-general-language >> text:English")
 	app.Press("id:language")
-	app.Press("text:Follow system")
+	if !slices.ContainsFunc(app.PopupMenu, func(item nsgotest.MenuItem) bool { return item.Label == "English" && item.Checked }) {
+		t.Fatal("the language menu lost its selection")
+	}
+	app.ChoosePopup("Follow system")
 	app.Find("id:settings-general-language >> text:跟随系统")
 }
 
@@ -2609,6 +2620,61 @@ func TestPhoneLocalHistory(t *testing.T) {
 	app.Find("id:recent-empty")
 }
 
+// TestPhoneControlSurfaces checks the phone playground and its native settings menu.
+func TestPhoneControlSurfaces(t *testing.T) {
+	iosNavigation(t)
+	app := startPhone(t)
+	openPhone(app, "Button")
+	app.Settle()
+	app.Screenshot("PhoneButton")
+	if height := app.Find("id:controls-Button >> id:control-Icon").Frame.Size.Height; height < 44 {
+		t.Errorf("Icon control row is only %v points tall", height)
+	}
+	if v := app.FindMounted("id:controls-Button >> id:switch-Icon"); v.Component != driver.SwitchComponent {
+		t.Errorf("Icon must be a system switch, got %q", v.Component)
+	}
+	app.Back()
+	openPhone(app, "Text")
+	app.Settle()
+	app.Screenshot("PhoneText")
+	app.Back()
+	openTab(app, settingsTab())
+	app.Press("id:color-theme")
+	app.Settle()
+	app.Screenshot("PhoneColorMenu")
+	if len(app.PopupMenu) != 2 || !app.PopupMenu[0].Checked {
+		t.Fatalf("expected a native menu with the default theme checked, got %v", app.PopupMenu)
+	}
+}
+
+// TestAndroidGalleryPrivacy covers the public catalog and foreground-only location controls.
+func TestAndroidGalleryPrivacy(t *testing.T) {
+	if nsgotest.Target() != "android" {
+		t.Skip("needs Android")
+	}
+	app := startPhone(t)
+	app.Settle()
+	app.Screenshot("Catalog")
+	openPhone(app, "Button")
+	app.Settle()
+	app.Screenshot("Buttons")
+	app.Back()
+	openPhone(app, "System")
+	app.ScrollIntoView("id:sensor-motion")
+	app.Find("id:sensor-track")
+	app.Settle()
+	app.Screenshot("Sensors")
+	if app.Exists("id:sensor-background") || app.Exists("id:request-"+string(core.PermissionBackgroundLocation)) {
+		t.Error("unexpected background location controls")
+	}
+	app.Back()
+	openTab(app, settingsTab())
+	app.Find("id:settings-privacy")
+	if app.Exists("id:usage-statistics") || statsBuild {
+		t.Error("unexpected usage reporting on Android")
+	}
+}
+
 // TestPhonePreferences checks the touch targets and privacy setting on a phone.
 func TestPhonePreferences(t *testing.T) {
 	if nsgotest.Target() != "android" {
@@ -2618,7 +2684,7 @@ func TestPhonePreferences(t *testing.T) {
 	openTab(app, settingsTab())
 	app.Settle()
 	app.Screenshot("Preferences")
-	for _, id := range []string{"language", "color-theme", "settings-recent", "settings-docs", "settings-source"} {
+	for _, id := range []string{"language", "color-theme", "settings-recent", "settings-docs", "settings-privacy", "settings-source"} {
 		if size := app.Find("id:" + id).Frame.Size; size.Width < 260 || size.Height < 44 {
 			t.Errorf("%s: expected a full preference row, got %v", id, size)
 		}
@@ -2639,8 +2705,8 @@ func TestPhonePreferences(t *testing.T) {
 	app.Press("id:settings-recent")
 	app.Find("id:recent-page")
 	openTab(app, settingsTab())
-	if runtime.GOOS == "ios" {
-		if app.Exists("id:usage-statistics") {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		if app.Exists("id:usage-statistics") || statsBuild {
 			t.Error("unexpected usage control")
 		}
 	} else {
@@ -2659,4 +2725,18 @@ func TestPhonePreferences(t *testing.T) {
 	if got := app.Find("id:settings-page").Style.Background; got != core.DefaultTheme().Dark.Background {
 		t.Errorf("settings background = %x, want dark", got)
 	}
+}
+
+// TestAndroidPlotNavigation keeps the dense tick labels consistent when Android runs out of text measurement time during navigation.
+func TestAndroidPlotNavigation(t *testing.T) {
+	if nsgotest.Target() != "android" {
+		t.Skip("needs Android's text engine")
+	}
+	app := startPhone(t, func(cx *core.Scope) { cx.Storage().SetItem(languageKey, "zh-Hans") })
+	openPhone(app, "Button")
+	app.Settle()
+	app.Back()
+	app.Settle()
+	openPhone(app, "Plot")
+	app.Settle()
 }
