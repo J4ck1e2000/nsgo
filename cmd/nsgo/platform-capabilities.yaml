@@ -2707,14 +2707,14 @@ symbols:
     item: ItemAlert
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: supported
       linux: supported
       web: supported
-      tui: unsupported
-      miniprogram: unsupported
-      minigame: unsupported
+      tui: supported
+      miniprogram: partial
+      minigame: partial
       harmonyos: unsupported
   - package: base
     symbol: AlertDialog
@@ -2724,14 +2724,14 @@ symbols:
     item: ItemAlert
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: supported
       linux: supported
       web: supported
-      tui: unsupported
-      miniprogram: unsupported
-      minigame: unsupported
+      tui: supported
+      miniprogram: partial
+      minigame: partial
       harmonyos: unsupported
   - package: core
     symbol: Scope
