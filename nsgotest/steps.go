@@ -1275,6 +1275,7 @@ func (a *App) SelectTab(selector string, index int) {
 	if native != nil {
 		a.target.check(native.SelectTab(v.ID, index))
 	} else {
+		noteNativeChange(v, "change", float64(index))
 		a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: float64(index)})
 	}
 	a.done()

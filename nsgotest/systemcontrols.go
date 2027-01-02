@@ -20,6 +20,10 @@ func noteNativeChange(v *View, name string, data any) {
 		if index, ok := data.(int); ok {
 			v.NativeProps["selectedIndex"] = index
 		}
+	case driver.TabBarComponent:
+		if index, ok := data.(float64); ok {
+			v.NativeProps["selectedIndex"] = index
+		}
 	}
 }
 
