@@ -82,13 +82,13 @@ func TestSystemSwitchShowsNothingOnWatch(t *testing.T) {
 	}
 }
 
-func TestSystemSwitchShowsNothingOnTV(t *testing.T) {
-	available := true
+func TestSystemSwitchShowsOnTV(t *testing.T) {
+	available := false
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		available = core.SystemSwitchAvailable(cx)
 		return core.SystemSwitch{TestID: "switch"}
 	}, nsgotest.Environment(driver.Environment{OS: driver.OSIOS, Idiom: driver.IdiomTV}))
-	if available || app.FindMounted("id:switch").Component != "" {
+	if !available || app.FindMounted("id:switch").Component == "" {
 		t.Fatalf("tvOS: available %v, mounted component %q", available, app.FindMounted("id:switch").Component)
 	}
 }
