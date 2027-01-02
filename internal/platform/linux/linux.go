@@ -59,6 +59,8 @@ import (
 type Options struct {
 	Title         string
 	Width, Height driver.Points
+	// Frame is where the window opens (nsgo.WindowFrame).
+	Frame driver.WindowFrame
 	// Hidden keeps the backend's root window out of the screen while it hosts app-level services such as tray icons.
 	Hidden bool
 	// PlatformMain says the app's visible main window is the backend's own, so
@@ -734,8 +736,11 @@ func start(app engine.App, opts Options) (*window, error) {
 	w := newWindow(opts, false)
 	var frame driver.WindowFrame
 	if !opts.Hidden {
+		frame = openingFrame(opts.Frame, opts.Constraints)
 		if frame = w.devFrame.restore(frame); frame.Width > 0 && frame.Height > 0 {
-			opts.Width, opts.Height = frame.Width, frame.Height
+			size := opts.Constraints.Normalized().Clamp(driver.Size{Width: frame.Width, Height: frame.Height})
+			opts.Width, opts.Height = size.Width, size.Height
+			frame.Width, frame.Height = size.Width, size.Height
 		}
 	}
 	w.primary, w.app, w.opts = true, app, opts
@@ -748,8 +753,11 @@ func start(app engine.App, opts Options) (*window, error) {
 			w.setMaximized(true)
 		}
 	}
+	size := driver.Size{Width: opts.Width, Height: opts.Height}
 	if frame.Width > 0 && frame.Height > 0 {
-		w.setFrame(w.reachableFrame(frame))
+		frame = w.reachableFrame(frame)
+		w.setFrame(frame)
+		size = driver.Size{Width: frame.Width, Height: frame.Height}
 	}
 	w.devFrame.start(w)
 	w.env = w.environmentLazy()
@@ -759,7 +767,7 @@ func start(app engine.App, opts Options) (*window, error) {
 	w.startAppShortcuts()
 	// Start the engine before setting GTK's color scheme so the engine builds
 	// its first frame in parallel while GTK reloads theme stylesheets.
-	w.startEngine(app, opts, driver.Size{Width: opts.Width, Height: opts.Height})
+	w.startEngine(app, opts, size)
 	w.setAppearance(opts.Appearance)
 	w.refreshMaterial()
 	w.setupSettings()
@@ -817,7 +825,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 	}
 	if opts.Hidden || opts.PlatformMain {
 		eopts.Windows = &engine.WindowOptions{Title: opts.Title, Width: opts.Width, Height: opts.Height,
-			Material: opts.Material, Constraints: opts.Constraints, Transparent: opts.Transparent, NoShadow: opts.NoShadow, SkipTaskbar: opts.SkipTaskbar, ExcludeFromCapture: opts.ExcludeFromCapture, Hidden: opts.MainHidden, Maximized: opts.Maximized,
+			Frame: opts.Frame, Material: opts.Material, Constraints: opts.Constraints, Transparent: opts.Transparent, NoShadow: opts.NoShadow, SkipTaskbar: opts.SkipTaskbar, ExcludeFromCapture: opts.ExcludeFromCapture, Hidden: opts.MainHidden, Maximized: opts.Maximized,
 			TitleBar: opts.TitleBar, TitleBarHeight: opts.TitleBarHeight}
 	}
 	eopts.SetDirs(engine.AppDirs(opts.ID))
@@ -843,9 +851,12 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 	var devFrame devWindowFrame
 	if cfg.Main {
 		if cfg.Frame = devFrame.restore(cfg.Frame); cfg.Frame.Width > 0 && cfg.Frame.Height > 0 {
-			cfg.Width, cfg.Height = cfg.Frame.Width, cfg.Frame.Height
+			size := cfg.Constraints.Normalized().Clamp(driver.Size{Width: cfg.Frame.Width, Height: cfg.Frame.Height})
+			cfg.Width, cfg.Height = size.Width, size.Height
+			cfg.Frame.Width, cfg.Frame.Height = size.Width, size.Height
 		}
 	}
+	opts.Frame = cfg.Frame
 	if cfg.Title != "" {
 		opts.Title = cfg.Title
 	}
@@ -929,9 +940,16 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 	}
 	if cfg.Frame.Move || cfg.Frame.Width > 0 || cfg.Frame.Height > 0 {
 		if normalWindow {
+			if cfg.Frame.Width > 0 && cfg.Frame.Height > 0 {
+				size := cfg.Constraints.Normalized().Clamp(driver.Size{Width: cfg.Frame.Width, Height: cfg.Frame.Height})
+				cfg.Frame.Width, cfg.Frame.Height = size.Width, size.Height
+			}
 			cfg.Frame = child.reachableFrame(cfg.Frame)
 		}
 		child.setFrame(cfg.Frame)
+		if normalWindow && cfg.Frame.Width > 0 && cfg.Frame.Height > 0 {
+			opts.Width, opts.Height = cfg.Frame.Width, cfg.Frame.Height
+		}
 	}
 	child.devFrame.start(child)
 	child.setPointerEvents(cfg.PointerEvents)

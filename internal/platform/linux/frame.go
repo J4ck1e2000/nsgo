@@ -139,6 +139,16 @@ func (w *window) moveFrame(position driver.Point) {
 	x11Flush(display)
 }
 
+// openingFrame returns f when it carries a saved position and size to open a window at, clamped to c. A frame without both sides leaves the window at its configured size and default placement, matching core's openWindow.
+func openingFrame(f driver.WindowFrame, c driver.WindowConstraints) driver.WindowFrame {
+	if !f.Move || f.Width <= 0 || f.Height <= 0 {
+		return driver.WindowFrame{}
+	}
+	size := c.Normalized().Clamp(driver.Size{Width: f.Width, Height: f.Height})
+	f.Width, f.Height = size.Width, size.Height
+	return f
+}
+
 // reachableFrame returns the frame f to open a window at: on X11 kept where a connected monitor shows enough of it to drag it back, as on macOS and Windows, since a monitor may have gone since the app or the dev tool saved f.
 func (w *window) reachableFrame(f driver.WindowFrame) driver.WindowFrame {
 	if !f.Move || !w.canPlace() {
