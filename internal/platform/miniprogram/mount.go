@@ -1991,6 +1991,13 @@ func (m *mounter) scrollPhase(id driver.NodeID, kind driver.EventKind) {
 // edited reports the user changing text field id's text.
 func (m *mounter) edited(id driver.NodeID, text string) {
 	if v := m.view(id); v != nil {
+		if v.inputDisabled || v.inputReadonly {
+			if m.emitOps {
+				m.o.op("iv", v.id).str(v.value)
+				m.flush()
+			}
+			return
+		}
 		v.edits++
 		v.value = text
 		m.send(v, driver.Event{Kind: driver.EventChangeText, Text: text, Count: v.edits})
@@ -2019,6 +2026,13 @@ func (m *mounter) field(id driver.NodeID, kind driver.EventKind, text string) {
 				v.sentFocus = false
 				m.o.op("fo", v.id).boolean(false)
 				m.flush()
+			}
+		case driver.EventSubmitEditing:
+			if v.inputDisabled {
+				return
+			}
+			if v.inputReadonly {
+				text = v.value
 			}
 		}
 		m.send(v, driver.Event{Kind: kind, Text: text})

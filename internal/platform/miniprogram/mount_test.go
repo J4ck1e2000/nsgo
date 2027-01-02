@@ -645,6 +645,63 @@ func TestTextAndInputsSendLanguageAndKeepAll(t *testing.T) {
 	if len(fds) < 3 || !strings.Contains(fds[len(fds)-1], `"ro":true`) || strings.Contains(fds[len(fds)-1], `"off":true`) {
 		t.Fatalf("readonly input fd = %v, want ro=true and off=false", fds)
 	}
+
+	readonlyMulti := &driver.InputConfig{Multiline: true, Readonly: true, Placeholder: "copy lines"}
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemInput, ID: 4, Payload: readonlyMulti}}})
+	fds = h.ops("fd")
+	if len(fds) < 4 || !strings.Contains(fds[len(fds)-1], `"ml":true`) || !strings.Contains(fds[len(fds)-1], `"ro":true`) || strings.Contains(fds[len(fds)-1], `"off":true`) {
+		t.Fatalf("readonly multiline input fd = %v, want ml=true, ro=true and off=false", fds)
+	}
+}
+
+func TestReadonlyAndDisabledFieldsRejectNativeEdits(t *testing.T) {
+	m, h := mounted()
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{
+		{Kind: driver.ItemCreate, ID: 4, View: driver.KindInput},
+		{Kind: driver.ItemInsert, ID: 4, Parent: 1},
+		{Kind: driver.ItemInput, ID: 4, Payload: &driver.InputConfig{Multiline: true, Readonly: true}},
+		{Kind: driver.ItemInputValue, ID: 4, Value: "line 1\nline 2"},
+		{Kind: driver.ItemEvents, ID: 4, Events: 1<<driver.EventChangeText | 1<<driver.EventSubmitEditing},
+		{Kind: driver.ItemCreate, ID: 5, View: driver.KindInput},
+		{Kind: driver.ItemInsert, ID: 5, Parent: 1},
+		{Kind: driver.ItemInput, ID: 5, Payload: &driver.InputConfig{Disabled: true}},
+		{Kind: driver.ItemInputValue, ID: 5, Value: "locked"},
+		{Kind: driver.ItemEvents, ID: 5, Events: 1<<driver.EventChangeText | 1<<driver.EventSubmitEditing},
+	}})
+	h.batches = nil
+	h.events = nil
+
+	// An attempted native edit on a read-only field leaves value/edits intact,
+	// suppresses EventChangeText, and re-emits the held value.
+	m.edited(4, "line 1\nline 2X")
+	if got := m.view(4).value; got != "line 1\nline 2" {
+		t.Fatalf("read-only value = %q, want %q", got, "line 1\nline 2")
+	}
+	if m.view(4).edits != 0 || len(h.events) != 0 {
+		t.Fatalf("read-only edit produced edits=%d events=%+v", m.view(4).edits, h.events)
+	}
+	if ivs := h.ops("iv"); len(ivs) != 1 || ivs[0] != `[4,"line 1\nline 2"]` {
+		t.Fatalf("read-only restore iv = %v", ivs)
+	}
+
+	// Submitting a read-only field reports the held value even if the native
+	// event carried an attempted edit.
+	m.field(4, driver.EventSubmitEditing, "line 1\nline 2X")
+	if len(h.events) != 1 || h.events[0].Kind != driver.EventSubmitEditing || h.events[0].Text != "line 1\nline 2" {
+		t.Fatalf("read-only submit events = %+v, want held value", h.events)
+	}
+
+	// A disabled field rejects both edits and submits.
+	h.batches = nil
+	h.events = nil
+	m.edited(5, "changed")
+	m.field(5, driver.EventSubmitEditing, "changed")
+	if m.view(5).value != "locked" || len(h.events) != 0 {
+		t.Fatalf("disabled field value=%q events=%+v", m.view(5).value, h.events)
+	}
+	if ivs := h.ops("iv"); len(ivs) != 1 || ivs[0] != `[5,"locked"]` {
+		t.Fatalf("disabled restore iv = %v", ivs)
+	}
 }
 
 func TestModalsReportShownAndDismissed(t *testing.T) {
