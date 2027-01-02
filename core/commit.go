@@ -1066,7 +1066,7 @@ func (t *Tree) commitFastTexts() bool {
 		}
 		tn.engine, tn.measures = t.text, &t.measures
 		tn.setFlag(tfColorAtDraw, t.textColorAtDraw)
-		fontChanged := tn.fonts != t.fonts || tn.fontStale
+		fontChanged := tn.fonts != t.fonts || tn.hasCacheFlag(tfFontStale)
 		var ts driver.TextStyle
 		var shadow driver.TextShadow
 		styleChanged := false
@@ -1096,6 +1096,7 @@ func (t *Tree) commitFastTexts() bool {
 			scale := tn.fontMultiplier(t.fontScale)
 			pal := n.palette()
 			ts = scaleText(inherited.textStyleWithPalette(pal), scale)
+			ts.WritingMode = tn.writingMode
 			ts.RTL = n.textRTL(inherited, tn.content)
 			ts.Align = sidedAlign(ts.Align, ts.RTL)
 			shadow = inherited.textShadowWithPalette(pal)
@@ -1144,7 +1145,8 @@ func (t *Tree) commitFastTexts() bool {
 				}
 				h := t.measures.HashWithStyle(&tn.text, tn.styleHash)
 				same := hadPrev && h == oldHash && !fontChanged
-				tn.hash, tn.fonts, tn.fontStale, tn.resolved = h, t.fonts, false, true
+				tn.hash, tn.fonts, tn.resolved = h, t.fonts, true
+				tn.setFlag(tfFontStale, false)
 				if !hadPrev || fontChanged || styleChanged {
 					t.setTextFontDeps(n)
 				}
@@ -1458,11 +1460,12 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 		}
 		scale := tn.fontMultiplier(t.fontScale)
 		ts := scaleText(inherited.textStyleWithPalette(pal), scale)
+		ts.WritingMode = tn.writingMode
 		ts.RTL = n.textRTL(inherited, tn.content)
 		ts.Align = sidedAlign(ts.Align, ts.RTL)
 		sized := tn.attachments > 0 && t.sizeAttachments(n, inherited, scale, kids)
 		shadow := inherited.textShadowWithPalette(pal)
-		fontChanged := tn.fonts != t.fonts || tn.fontStale
+		fontChanged := tn.fonts != t.fonts || tn.hasCacheFlag(tfFontStale)
 		styleEq := tn.resolved && !fontChanged && ts.Equal(tn.text.Style)
 		if tn.stale || sized || !styleEq || shadow != tn.text.Shadow {
 			lines, ellipsize := n.textLimits()
@@ -1530,7 +1533,7 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 					}
 					spanStyle := scaleText(own.textStyleWithPalette(pal), scale)
 					spanStyle.BaselineShift = spanBaselineShift(*spStyle, ts.Font.Size, spanStyle)
-					spanStyle.RTL, spanStyle.LineBreak = ts.RTL, ts.LineBreak
+					spanStyle.RTL, spanStyle.LineBreak, spanStyle.WritingMode = ts.RTL, ts.LineBreak, ts.WritingMode
 					spanStyle.Align = sidedAlign(spanStyle.Align, ts.RTL)
 					tn.spans[k].end = b.Len()
 					span := driver.TextSpan{
@@ -1578,7 +1581,8 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 				}
 				h := t.measures.HashWithStyle(&tn.text, tn.styleHash)
 				same := hadPrev && h == oldHash && !fontChanged
-				tn.hash, tn.fonts, tn.fontStale, tn.resolved = h, t.fonts, false, true
+				tn.hash, tn.fonts, tn.resolved = h, t.fonts, true
+				tn.setFlag(tfFontStale, false)
 				if !styleEq || len(at.Spans) > 0 || oldHadSpans {
 					t.setTextFontDeps(n)
 				}
@@ -2510,7 +2514,7 @@ func (t *Tree) emitParts(n *node) bool {
 func (t *Tree) layoutText(n *node) *driver.TextContent {
 	tn := n.text
 	box := tn.box
-	if f := tn.alignV.fraction(); f > 0 {
+	if f := tn.alignV.fraction(); f > 0 && !tn.writingMode.IsVertical() {
 		if h := tn.size(box.Size.Width).Height; h < box.Size.Height {
 			box.Origin.Y += f * (box.Size.Height - h)
 			box.Size.Height = h
@@ -2535,14 +2539,22 @@ func (t *Tree) layoutText(n *node) *driver.TextContent {
 			prepared := fs.fitted
 			text = &fitted
 			if tn.noWrap {
-				box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+				if tn.writingMode.IsVertical() {
+					box.Size.Height = max(box.Size.Height, ceil(prepared.Measure(Auto).Height, t.ratio))
+				} else {
+					box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+				}
 			}
 			return t.makeTimedTextContent(text, prepared, box)
 		}
 	}
 	if tn.noWrap {
 		// Unwrapped lines overflow the box.
-		box.Size.Width = max(box.Size.Width, ceil(tn.size(Auto).Width, t.ratio))
+		if tn.writingMode.IsVertical() {
+			box.Size.Height = max(box.Size.Height, ceil(tn.size(Auto).Height, t.ratio))
+		} else {
+			box.Size.Width = max(box.Size.Width, ceil(tn.size(Auto).Width, t.ratio))
+		}
 	}
 	shareable := t.canShareLayout(tn)
 	if shareable {
@@ -2679,9 +2691,22 @@ func fitText(engine driver.TextEngine, text *driver.AttributedText, size Size, l
 	measure := func(t *driver.AttributedText) Size {
 		p := engine.Prepare(t)
 		defer p.Release()
+		if t.Style.WritingMode.IsVertical() {
+			return p.Measure(size.Height)
+		}
 		return p.Measure(size.Width)
 	}
 	fits := func(t driver.AttributedText) bool {
+		if t.Style.WritingMode.IsVertical() {
+			limit := size.Width
+			if t.MaxLines > 0 {
+				limit = min(limit, measure(&t).Width)
+			}
+			all := t
+			all.MaxLines = 0
+			full := measure(&all)
+			return full.Width <= limit+0.5 && full.Height <= size.Height+0.5
+		}
 		// Untruncated, the text must be no taller than its truncated self
 		// (nothing cut) and than the box.
 		limit := size.Height
